@@ -35,6 +35,7 @@ views.py       HTTP 응답 (셀레니움을 전혀 모른다)
 | `serializers.py` | DRF 직렬화 |
 | `urls.py` | 앱 URL 라우팅 |
 | `admin.py` | 관리자 화면 등록. 공고·구독자를 눈으로 확인할 때 쓴다 |
+| `proxyauth.py` | `/admin/` 자동 로그인. Caddy 가 슬랙 로그인을 확인하고 붙인 `X-Remote-User`·`X-User-Admin` 헤더로 같은 이름의 Django 관리자 계정에 로그인시킨다. `TRUST_PROXY_ADMIN_HEADER` 가 켜진 서버에서만 동작 |
 | `apps.py` | Django 앱 설정 |
 | `tests.py` | 회귀 테스트 56개. 셀레니움 없이 돈다 |
 

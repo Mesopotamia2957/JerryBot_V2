@@ -53,6 +53,8 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    # /admin/ 에 Caddy 가 슬랙 로그인 확인 헤더를 붙여 오면 Django 로그인을 대신한다(TRUST_PROXY_ADMIN_HEADER)
+    'Crawling_App.proxyauth.TrustedAdminHeaderMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
@@ -153,6 +155,11 @@ CRAWLER_USER_AGENT = config('CRAWLER_USER_AGENT', default='')
 # SESSION_SECRET 과 반드시 같은 값이어야 한다(docker-compose.yml 에서 같은 env 를 공유).
 # 비워두면 Crawling_App/webauth.py 가 무조건 "로그인 안 됨"으로 처리한다(폴백 없음).
 SESSION_SECRET = config('SESSION_SECRET', default='')
+
+# 켜면 /admin/ 에서 Caddy 가 넘긴 X-Remote-User / X-User-Admin 헤더로 Django 관리자 로그인을 대신한다
+# (Crawling_App/proxyauth.py). 헤더 위조를 Caddy 가 막아 주는 서버(docker-compose)에서만 켠다.
+# 로컬에서 켜면 아무나 헤더만 붙여 관리자가 될 수 있으므로 기본은 꺼짐.
+TRUST_PROXY_ADMIN_HEADER = config('TRUST_PROXY_ADMIN_HEADER', default=False, cast=bool)
 
 # Docker 처럼 크롬을 고정 경로에 둔 환경용. 비워두면 셀레니움이 알아서 찾는다.
 CHROME_BIN = config('CHROME_BIN', default='')

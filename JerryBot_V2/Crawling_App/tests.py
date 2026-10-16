@@ -524,3 +524,78 @@ class AdminOpsTests(TestCase):
                      '/admin/Crawling_App/subscriber/', '/admin/Crawling_App/keyword/',
                      '/admin/Crawling_App/notification/']:
             self.assertEqual(self.client.get(path).status_code, 200, path)
+
+
+@override_settings(TRUST_PROXY_ADMIN_HEADER=True)
+class TrustedAdminHeaderTests(TestCase):
+    """/admin/ 자동 로그인(proxyauth.py). Caddy 가 슬랙 로그인 확인 뒤 붙이는 헤더로만, 좁은 조건에서만 로그인한다."""
+
+    JERRY = {'HTTP_X_REMOTE_USER': 'jerry', 'HTTP_X_USER_ADMIN': 'true'}
+
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+        self.User = get_user_model()
+        self.jerry = self.User.objects.create_superuser('jerry', 'j@b.c', 'pw')
+
+    def logged_in_as(self):
+        from django.contrib.auth import SESSION_KEY
+        uid = self.client.session.get(SESSION_KEY)
+        return self.User.objects.get(pk=uid).username if uid else None
+
+    def test_admin_header_logs_in_without_password(self):
+        response = self.client.get('/admin/', **self.JERRY)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.logged_in_as(), 'jerry')
+
+    def test_login_page_redirects_into_admin(self):
+        response = self.client.get('/admin/login/?next=/admin/', **self.JERRY)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.logged_in_as(), 'jerry')
+
+    def test_without_headers_shows_password_login(self):
+        response = self.client.get('/admin/')
+        self.assertEqual(response.status_code, 302)
+        self.assertIn('/admin/login/', response['Location'])
+        self.assertIsNone(self.logged_in_as())
+
+    def test_admin_flag_must_be_exactly_true(self):
+        for flag in ('false', 'True', '1', ''):
+            response = self.client.get('/admin/', HTTP_X_REMOTE_USER='jerry', HTTP_X_USER_ADMIN=flag)
+            self.assertEqual(response.status_code, 302, flag)
+            self.assertIsNone(self.logged_in_as(), flag)
+
+    def test_unknown_user_is_not_created(self):
+        response = self.client.get('/admin/', HTTP_X_REMOTE_USER='user-2', HTTP_X_USER_ADMIN='true')
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(self.User.objects.filter(username='user-2').exists())
+        self.assertIsNone(self.logged_in_as())
+
+    def test_non_staff_or_inactive_account_is_refused(self):
+        self.User.objects.create_user('friend', 'f@b.c', 'pw')
+        self.User.objects.create_superuser('gone', 'g@b.c', 'pw', is_active=False)
+        for name in ('friend', 'gone'):
+            response = self.client.get('/admin/', HTTP_X_REMOTE_USER=name, HTTP_X_USER_ADMIN='true')
+            self.assertEqual(response.status_code, 302, name)
+            self.assertIsNone(self.logged_in_as(), name)
+
+    def test_only_admin_paths(self):
+        self.client.get('/api/jobs/', **self.JERRY)
+        self.assertIsNone(self.logged_in_as())
+
+    def test_post_does_not_log_in(self):
+        """로그인하면 CSRF 토큰이 바뀌어 진행 중이던 폼 제출이 깨진다. 로그인은 GET 에서만."""
+        response = self.client.post('/admin/Crawling_App/company/', {}, **self.JERRY)
+        self.assertEqual(response.status_code, 302)
+        self.assertIsNone(self.logged_in_as())
+
+    def test_same_user_keeps_session(self):
+        self.client.get('/admin/', **self.JERRY)
+        key = self.client.session.session_key
+        self.client.get('/admin/', **self.JERRY)
+        self.assertEqual(self.client.session.session_key, key)
+
+    @override_settings(TRUST_PROXY_ADMIN_HEADER=False)
+    def test_switch_off_ignores_headers(self):
+        response = self.client.get('/admin/', **self.JERRY)
+        self.assertEqual(response.status_code, 302)
+        self.assertIsNone(self.logged_in_as())
