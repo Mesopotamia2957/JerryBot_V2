@@ -72,7 +72,8 @@ def company_list(request):
         # 아직 한 번도 크롤링하지 않은 상태에서도 목록은 보여준다.
         return Response([
             {'code': spec.code, 'name': spec.name, 'career_url': spec.url,
-             'is_active': True, 'last_crawled_at': None, 'last_crawl_ok': True, 'open_count': 0}
+             'is_active': True, 'last_crawled_at': None, 'last_crawl_ok': True, 'open_count': 0,
+             'state': 'ok'}
             for spec in SITES
         ])
     return Response(CompanySerializer(companies, many=True).data)
@@ -200,6 +201,7 @@ def portal_status(request):
         'companies': [{
             'code': c.code, 'name': c.name, 'url': c.career_url,
             'is_active': c.is_active, 'paused': c.paused, 'open_count': c.open_count,
+            'state': c.state,   # 위 불 값들을 조합한 상태 이름(Company.state)
             'last_crawled_at': c.last_crawled_at, 'last_crawl_ok': c.last_crawl_ok,
             'last_crawl_error': (c.last_crawl_error or '')[:120],
         } for c in companies],

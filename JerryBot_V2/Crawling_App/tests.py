@@ -405,6 +405,36 @@ class SiteSpecTests(TestCase):
                 self.assertIsNotNone(spec.link_template, f'{spec.code}: link_template 누락')
 
 
+class CompanyStateTests(TestCase):
+    """Company.state — 불 값 세 개의 8가지 조합이 네 가지 상태 이름으로 정리되는지."""
+
+    def test_all_eight_combinations(self):
+        expected = {
+            # (is_active, paused, last_crawl_ok): state
+            (True, False, True): 'ok',
+            (True, False, False): 'failing',
+            (True, True, True): 'paused',
+            (True, True, False): 'paused',      # 멈춰 둔 기업은 마지막 실패보다 "멈춤" 이 먼저다
+            (False, False, True): 'retired',
+            (False, False, False): 'retired',
+            (False, True, True): 'retired',     # 코드에서 빠졌으면 일시 중지 여부는 의미가 없다
+            (False, True, False): 'retired',
+        }
+        for (active, paused, ok), state in expected.items():
+            company = Company(code='x', name='x', is_active=active, paused=paused, last_crawl_ok=ok)
+            self.assertEqual(company.state, state, (active, paused, ok))
+        self.assertEqual(set(expected.values()), set(Company.STATE_LABELS))
+
+    def test_state_is_not_a_column(self):
+        """저장하는 칸이 아니다 — 원래 값이 바뀌면 바로 따라 바뀐다."""
+        company = Company.objects.create(code='naver', name='네이버', career_url='https://ex.com')
+        self.assertEqual(company.state, 'ok')
+        Company.objects.filter(pk=company.pk).update(last_crawl_ok=False)
+        company.refresh_from_db()
+        self.assertEqual(company.state, 'failing')
+        self.assertNotIn('state', [f.name for f in Company._meta.get_fields()])
+
+
 class ApiTests(TestCase):
     """슬랙봇이 호출하는 API 의 응답 모양과 인증(X-API-Key)."""
     def setUp(self):
@@ -414,6 +444,11 @@ class ApiTests(TestCase):
     def test_company_list(self):
         response = self.client.get('/api/companies/')
         self.assertEqual(response.status_code, 200)
+        # state 는 추가된 값이다. 예전 칸(is_active, last_crawl_ok)도 그대로 나와야 한다
+        first = response.json()[0]
+        self.assertEqual(first['state'], 'ok')
+        self.assertIn('is_active', first)
+        self.assertIn('last_crawl_ok', first)
 
     def test_company_postings_include_url(self):
         response = self.client.get('/api/naver/')
@@ -516,6 +551,7 @@ class AdminOpsTests(TestCase):
         data = self.client.get('/admin/status.json').json()
         self.assertEqual(data['totals']['open_postings'], 1)
         self.assertEqual(data['companies'][0]['open_count'], 1)
+        self.assertEqual(data['companies'][0]['state'], 'ok')
         self.assertEqual(data['subscribers'][0]['keywords'], ['백엔드'])
 
     def test_admin_changelists_render(self):

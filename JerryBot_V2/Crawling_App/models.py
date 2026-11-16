@@ -39,6 +39,27 @@ class Company(models.Model):
     def __str__(self):
         return self.name
 
+    # 위 불 값 세 개(is_active, paused, last_crawl_ok)를 조합한 "지금 이 기업의 상태" 를 이름 하나로.
+    # 세 칸이면 8가지 조합이 나오지만 뜻이 다른 것은 넷뿐이라, 읽는 쪽마다 조합을 다시 해석하지 않게 한다.
+    # 앞에 있는 조건이 이긴다: 코드에서 빠진 기업은 일시 중지 여부나 마지막 결과와 상관없이 retired 다.
+    STATE_LABELS = {
+        'retired': '코드에서 빠짐(배치 제외)',     # is_active=False — sites.py 에 정의가 없거나 enabled=False
+        'paused': '일시 중지',                   # 관리자가 끔. 배치에서 제외, 기존 공고는 유지
+        'failing': '마지막 크롤링 실패',          # 배치 대상이지만 직전 실행이 실패함(last_crawl_error 에 사유)
+        'ok': '정상',
+    }
+
+    @property
+    def state(self):
+        """STATE_LABELS 의 열쇠 중 하나. 저장하는 칸이 아니라 읽을 때마다 계산한다(어긋날 수 없게)."""
+        if not self.is_active:
+            return 'retired'
+        if self.paused:
+            return 'paused'
+        if not self.last_crawl_ok:
+            return 'failing'
+        return 'ok'
+
 
 class JobPostingQuerySet(models.QuerySet):
     """공고 조회에서 반복되는 필터를 모아 둔 곳. JobPosting.objects 가 이걸 쓴다."""

@@ -15,11 +15,13 @@ class CompanySerializer(serializers.ModelSerializer):
 
     # 모델에 없는 값이다. 뷰에서 annotate(Count(...)) 로 붙여 준다.
     open_count = serializers.IntegerField(read_only=True)
+    # is_active·paused·last_crawl_ok 를 조합해 계산한 값(Company.state). 기존 칸은 그대로 둔다.
+    state = serializers.ReadOnlyField()
 
     class Meta:
         model = Company
         fields = ['code', 'name', 'career_url', 'is_active',
-                  'last_crawled_at', 'last_crawl_ok', 'open_count']
+                  'last_crawled_at', 'last_crawl_ok', 'open_count', 'state']
 
 
 class JobPostingSerializer(serializers.ModelSerializer):
