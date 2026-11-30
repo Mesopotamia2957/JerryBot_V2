@@ -1,0 +1,42 @@
+{% load i18n %}
+<div class="actions jerry-actions">
+  {% block actions %}
+    <label class="jerry-mobile-all" title="이 페이지 전체 선택">
+      <input type="checkbox" class="jerry-mobile-all-cb">
+      <span>전체</span>
+    </label>
+    {% block actions-form %}
+      {% for field in action_form %}{{ field }}{% endfor %}
+    {% endblock %}
+    {% block actions-submit %}
+      <button type="submit" class="jerry-btn primary sm" title="{% translate 'Run the selected action' %}" name="index" value="{{ action_index|default:0 }}">실행</button>
+    {% endblock %}
+    {% block actions-counter %}
+      {% if actions_selection_counter %}
+        <span class="action-counter" data-actions-icnt="{{ cl.result_list|length }}">{{ selection_note }}</span>
+        {% if cl.result_count != cl.result_list|length %}
+          <span class="all hidden">{{ selection_note_all }}</span>
+          <span class="question hidden">
+            <a href="#" title="{% translate 'Click here to select the objects across all pages' %}">{% blocktranslate with cl.result_count as total_count %}전체 {{ total_count }}개 모두 선택{% endblocktranslate %}</a>
+          </span>
+          <span class="clear hidden"><a href="#">{% translate 'Clear selection' %}</a></span>
+        {% endif %}
+      {% endif %}
+    {% endblock %}
+  {% endblock %}
+</div>
+<script>
+  (function () {
+    var m = document.querySelector('.jerry-mobile-all-cb');
+    if (!m) return;
+    m.addEventListener('change', function () {
+      var head = document.getElementById('action-toggle');
+      if (head && head.checked !== m.checked) head.click();
+    });
+    document.addEventListener('change', function (e) {
+      if (!e.target || (!e.target.classList.contains('action-select') && e.target.id !== 'action-toggle')) return;
+      var head = document.getElementById('action-toggle');
+      if (head) m.checked = head.checked;
+    });
+  })();
+</script>

@@ -1,13 +1,11 @@
 /*
   Django admin 을 다른 서비스 화면(포털·자금관리·볼트·데이터 관리)과 같은 결로 맞춘다.
-  색은 전부 CSS 변수로 갈아끼우고, 모양(둥근 모서리·그림자·알약 버튼)만 조금 손본다.
-
-  base_site.html 에서 dark-mode-vars 블록을 비워 dark_mode.css 와 theme.js 를 걷어냈다.
-  다른 화면이 전부 라이트 하나뿐이라 admin 만 OS 설정을 따라 어두워지면 결이 깨진다.
+  base_site.html 의 responsive 블록 맨 끝에 실리므로 base.css · changelists.css · forms.css · responsive.css
+  규칙보다 항상 우선한다.
 */
 
 :root {
-  /* 포털과 같은 토큰 */
+  /* 포털 · 자금관리 · 볼트 공용 토큰 */
   --jerry-bg: #F5F5F7;
   --jerry-card: #FFFFFF;
   --jerry-ink: #1D1D1F;
@@ -17,10 +15,14 @@
   --jerry-blue: #0071E3;
   --jerry-blue-dark: #0058B8;
   --jerry-blue-tint: #EAF3FE;
-  --jerry-red: #D70015;
+  --jerry-green: #1D8B4A;
   --jerry-green-tint: #E9F6EE;
+  --jerry-warn: #8A5A00;
   --jerry-warn-tint: #FDF3DF;
+  --jerry-red: #D70015;
+  --jerry-red-fg: #B03A1F;
   --jerry-red-tint: #FDEFE9;
+  --jerry-shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 8px 24px rgba(0, 0, 0, .045);
 
   /* ── Django admin 변수 덮어쓰기 ───────────────────────────── */
   --primary: var(--jerry-blue);
@@ -56,7 +58,7 @@
 
   --darkened-bg: var(--jerry-fill);
   --selected-bg: var(--jerry-blue-tint);
-  --selected-row: var(--jerry-warn-tint);
+  --selected-row: var(--jerry-blue-tint);
 
   --button-fg: #FFFFFF;
   --button-bg: var(--jerry-blue);
@@ -68,9 +70,9 @@
   --delete-button-bg: var(--jerry-red);
   --delete-button-hover-bg: #B3000F;
 
-  --object-tools-fg: #FFFFFF;
-  --object-tools-bg: var(--jerry-ink);
-  --object-tools-hover-bg: #3A3A3C;
+  --object-tools-fg: var(--jerry-blue);
+  --object-tools-bg: var(--jerry-card);
+  --object-tools-hover-bg: var(--jerry-blue-tint);
 
   --font-family-primary: -apple-system, BlinkMacSystemFont, "SF Pro Text",
     "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", system-ui, sans-serif;
@@ -78,28 +80,35 @@
   color-scheme: light;
 }
 
-body { letter-spacing: -0.01em; }
+*, *::before, *::after { box-sizing: border-box; }
 
-/* ── 배치: 자금관리·포털과 같게 ──────────────────────────────
-   가운데 1240px 안에 [서비스 메뉴] → [로그인 줄] → [큰 제목] → [화면 탭] → 내용.
-   Django 기본의 꽉 찬 흰 상단 막대와 왼쪽 앱 목록은 쓰지 않는다(base_site.html, admin.py). */
+body {
+  margin: 0;
+  background: var(--jerry-bg);
+  color: var(--jerry-ink);
+  font-size: 15px;
+  line-height: 1.5;
+  letter-spacing: -0.01em;
+  -webkit-text-size-adjust: 100%;
+}
+
+/* ── 전체 배치: 포털·자금관리·볼트와 동일 (가운데 1240px) ───────── */
 #container {
-  box-sizing: border-box;   /* 포털과 같게 1240px 안에 여백 포함. 빼면 여백만큼 넘쳐 가로 스크롤이 생긴다 */
   max-width: 1240px;
   min-width: 0;
   margin: 0 auto;
   padding: 2rem 1rem;
   height: auto;
 }
-@media (min-width: 640px) { #container { padding: 2rem 2rem; } }
+@media (min-width: 640px) {
+  #container { padding: 2rem 2rem; }
+}
 .main { min-height: 0; }
-/* #container 를 붙인 건 Django responsive.css(이 파일보다 나중에 실림)의 모바일 여백 규칙을 이기려고 */
-#container #content { padding: 0 0 40px; }
-
-/* 테마 토글은 dark_mode.css 와 theme.js 를 걷어내서 동작하지 않는다 */
+#container #content { padding: 0 0 2.5rem; margin: 0; width: auto; }
+#footer { padding: 0; }
 .theme-toggle { display: none !important; }
 
-/* 서비스 공통 메뉴(알약). 자금관리 상단 메뉴와 같은 크기 */
+/* ── 상단 알약 메뉴 & 하위 탭 (스크롤바 트랙 숨김) ──────────────── */
 .jerry-nav, .jerry-tabs {
   display: flex;
   gap: 4px;
@@ -110,10 +119,16 @@ body { letter-spacing: -0.01em; }
   background: #E3E3E8;
   border-radius: 999px;
   -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
+.jerry-nav::-webkit-scrollbar,
+.jerry-tabs::-webkit-scrollbar { display: none; }
+
 .jerry-nav { margin-bottom: 1rem; }
 .jerry-nav a, .jerry-tabs a,
-.jerry-nav a:link, .jerry-tabs a:link, .jerry-nav a:visited, .jerry-tabs a:visited {
+.jerry-nav a:link, .jerry-tabs a:link,
+.jerry-nav a:visited, .jerry-tabs a:visited {
   flex: 0 0 auto;
   padding: .3rem .8rem;
   border-radius: 999px;
@@ -122,10 +137,13 @@ body { letter-spacing: -0.01em; }
   color: var(--jerry-sub);
   text-decoration: none;
   white-space: nowrap;
+  transition: background .15s, color .15s;
 }
-/* 화면 탭은 자금관리의 탭(현금흐름·재무요약…)처럼 조금 더 크게 */
-.jerry-tabs { margin: .75rem 0 1.25rem; }
-.jerry-tabs a, .jerry-tabs a:link, .jerry-tabs a:visited { padding: .4rem 1rem; }
+.jerry-tabs { margin: .75rem 0 1.15rem; }
+.jerry-tabs a, .jerry-tabs a:link, .jerry-tabs a:visited {
+  padding: .38rem .9rem;
+  font-size: .88rem;
+}
 .jerry-nav a.active, .jerry-tabs a.active {
   background: var(--jerry-card);
   color: var(--jerry-ink);
@@ -133,162 +151,772 @@ body { letter-spacing: -0.01em; }
 }
 .jerry-nav a:hover, .jerry-tabs a:hover { color: var(--jerry-ink); }
 
-.jerry-user { margin: -.5rem 0 1rem; color: var(--jerry-sub); font-size: 13px; }
-.jerry-title { margin: 0; font-size: 1.75rem; font-weight: 600; letter-spacing: -0.03em; line-height: 1.2; }
-@media (min-width: 640px) { .jerry-title { font-size: 2.25rem; } }
-.jerry-title a, .jerry-title a:link, .jerry-title a:visited { color: var(--jerry-ink); text-decoration: none; }
+.jerry-user {
+  margin: -.5rem 0 1rem;
+  color: var(--jerry-sub);
+  font-size: .8rem;
+}
+.jerry-user a { color: var(--jerry-blue); text-decoration: none; }
 
-/* 화면 안 제목(예: "네이버 변경"). 목록·첫 화면은 탭 이름과 같아서 숨긴다 */
-#content > h1 { font-size: 1.15rem; font-weight: 600; margin: 0 0 .75rem; color: var(--jerry-ink); }
-body.change-list #content > h1, body.dashboard #content > h1 { display: none; }
+.jerry-title {
+  margin: 0;
+  font-size: 1.75rem;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+}
+@media (min-width: 640px) {
+  .jerry-title { font-size: 2.25rem; }
+}
+.jerry-title a, .jerry-title a:link, .jerry-title a:visited {
+  color: var(--jerry-ink);
+  text-decoration: none;
+}
+
+/* 화면 안 제목 & 빵부스러기 (목록·첫 화면은 위쪽 탭으로 충분하므로 숨김) */
+#content > h1 {
+  font-size: 1.15rem;
+  font-weight: 600;
+  margin: 0 0 .75rem;
+  color: var(--jerry-ink);
+}
+body.change-list #content > h1,
+body.dashboard #content > h1 { display: none; }
 #content > h2 { font-size: .95rem; color: var(--jerry-sub); }
 
-/* ── 빵부스러기: 목록·첫 화면에선 탭이 대신하고, 상세 화면에서만 작은 글자로 ── */
 div.breadcrumbs {
-  padding: 0 0 .5rem;
+  padding: 0 0 .6rem;
   background: transparent;
   border: none;
-  font-size: 12px;
+  font-size: .8rem;
   color: var(--jerry-sub);
 }
-body.change-list div.breadcrumbs, body.dashboard div.breadcrumbs { display: none; }
+body.change-list div.breadcrumbs,
+body.dashboard div.breadcrumbs { display: none; }
 
-/* ── 첫 화면(한눈에) 카드. 포털 카드와 같은 모양 ─────────────────── */
+/* ── 첫 화면(한눈에) 요약 카드 ──────────────────────────────── */
 .jerry-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: .75rem;
 }
 a.jerry-card, a.jerry-card:link, a.jerry-card:visited {
-  display: block;
-  padding: 1rem 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: .2rem;
+  padding: 1.1rem 1.3rem;
   border-radius: 18px;
   background: var(--jerry-card);
   color: var(--jerry-ink);
   text-decoration: none;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 8px 24px rgba(0, 0, 0, .045);
+  box-shadow: var(--jerry-shadow);
+  border: 1px solid transparent;
+  transition: transform .1s, border-color .15s;
 }
 a.jerry-card:active { transform: scale(.99); }
-a.jerry-card b { display: block; font-size: 1.05rem; margin-bottom: .2rem; }
-a.jerry-card .num { display: block; font-size: .9rem; font-weight: 500; }
-a.jerry-card .desc { display: block; margin-top: .15rem; color: var(--jerry-sub); font-size: .85rem; }
-a.jerry-card.alert .num { color: var(--jerry-red); }
-.jerry-more { margin-top: 1.25rem; color: var(--jerry-sub); font-size: 13px; }
+a.jerry-card.alert { border-color: #F5C2B8; background: #FFFDFC; }
+a.jerry-card b { display: block; font-size: 1.05rem; font-weight: 600; }
+a.jerry-card .num {
+  display: block;
+  font-size: .92rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--jerry-ink);
+}
+a.jerry-card.alert .num { color: var(--jerry-red-fg); }
+a.jerry-card .desc {
+  display: block;
+  margin-top: .1rem;
+  color: var(--jerry-sub);
+  font-size: .82rem;
+}
+.jerry-more {
+  margin-top: 1.25rem;
+  color: var(--jerry-sub);
+  font-size: .82rem;
+}
+.jerry-more a { color: var(--jerry-blue); text-decoration: none; }
 .dashboard #content { width: auto; margin-right: 0; }
 
-/* ── 카드(모듈) ────────────────────────────────────────────── */
-.module, .inline-group, .dashboard #content-related .module {
+/* ── 공통 알약 배지 · 태그 · 보조 텍스트 (포털·자금관리·볼트와 통일) ── */
+.jerry-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: .15rem .6rem;
+  font-size: .75rem;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.jerry-pill.ok    { background: var(--jerry-green-tint); color: var(--jerry-green); }
+.jerry-pill.warn  { background: var(--jerry-warn-tint);  color: var(--jerry-warn); }
+.jerry-pill.bad   { background: var(--jerry-red-tint);   color: var(--jerry-red-fg); }
+.jerry-pill.run   { background: var(--jerry-blue-tint);  color: var(--jerry-blue); }
+.jerry-pill.muted { background: var(--jerry-fill);       color: var(--jerry-sub); }
+
+.jerry-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.jerry-chip {
+  display: inline-block;
+  border-radius: 999px;
+  padding: .15rem .6rem;
+  font-size: .78rem;
+  font-weight: 500;
+  background: var(--jerry-fill);
+  color: var(--jerry-ink);
+  white-space: nowrap;
+}
+
+.jerry-row-title,
+.jerry-row-title:link,
+.jerry-row-title:visited {
+  font-weight: 600;
+  color: var(--jerry-ink);
+  text-decoration: none;
+}
+.jerry-row-title:hover { color: var(--jerry-blue); }
+
+.jerry-code {
+  font-size: .78rem;
+  font-weight: 400;
+  color: var(--jerry-sub);
+  margin-left: .25rem;
+}
+.jerry-subline {
+  font-size: .8rem;
+  font-weight: 400;
+  color: var(--jerry-sub);
+  margin-top: .15rem;
+  line-height: 1.4;
+}
+.jerry-err {
+  font-size: .78rem;
+  font-weight: 500;
+  color: var(--jerry-red-fg);
+  background: var(--jerry-red-tint);
+  border-radius: 8px;
+  padding: .2rem .5rem;
+  margin-top: .3rem;
+  display: inline-block;
+  max-width: 100%;
+  word-break: break-word;
+}
+.jerry-dt {
+  font-variant-numeric: tabular-nums;
+  color: var(--jerry-sub);
+  font-size: .82rem;
+  white-space: nowrap;
+}
+.jerry-num {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--jerry-ink);
+}
+.jerry-muted { color: var(--jerry-sub); font-weight: 400; }
+.jerry-ext, .jerry-ext:link, .jerry-ext:visited {
+  font-size: .82rem;
+  font-weight: 500;
+  color: var(--jerry-blue);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.jerry-ext:hover { text-decoration: underline; }
+
+/* ── 버튼 공통 ──────────────────────────────────────────────── */
+.jerry-btn, .button, input[type=submit], input[type=button], .submit-row input, a.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  padding: .5rem 1.1rem;
+  font-family: inherit;
+  font-weight: 600;
+  font-size: .88rem;
+  line-height: 1.2;
+  border: none;
+  box-shadow: none;
+  cursor: pointer;
+  background: var(--jerry-fill);
+  color: var(--jerry-ink);
+  transition: opacity .15s, background .15s;
+}
+.jerry-btn.primary, input[type=submit].default, .submit-row input.default {
+  background: var(--jerry-blue);
+  color: #FFFFFF;
+}
+.jerry-btn.primary:hover, input[type=submit].default:hover {
+  background: var(--jerry-blue-dark);
+}
+.jerry-btn.sm {
+  padding: .42rem .95rem;
+  font-size: .84rem;
+}
+
+/* 우측 상단 "+ 추가" 도구 알약 */
+ul.object-tools {
+  float: none;
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin: 0 0 .75rem;
+  padding: 0;
+}
+ul.object-tools li { float: none; margin: 0; height: auto; list-style: none; }
+.object-tools a, .object-tools a:link, .object-tools a:visited {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: .42rem .95rem;
+  background: var(--jerry-card);
+  color: var(--jerry-blue);
+  border: 1px solid var(--jerry-sep);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .04);
+  font-size: .84rem;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+  background-image: none;
+}
+.object-tools a:hover {
+  background: var(--jerry-blue-tint);
+  border-color: var(--jerry-blue-tint);
+  color: var(--jerry-blue);
+}
+
+/* ── 목록 화면 레이아웃 (검색·필터 카드 + 목록 카드) ─────────── */
+#changelist.jerry-changelist {
+  display: block;
+  min-height: 0;
+  background: transparent;
+  box-shadow: none;
+  border: none;
+}
+#changelist .changelist-form-container { width: 100%; }
+
+.jerry-panel {
+  background: var(--jerry-card);
+  border-radius: 18px;
+  box-shadow: var(--jerry-shadow);
+}
+
+/* 1) 위쪽 검색 + 알약 필터 카드 */
+.jerry-controls {
+  padding: .85rem 1rem;
+  margin-bottom: .75rem;
+  display: flex;
+  flex-direction: column;
+  gap: .65rem;
+}
+#toolbar.jerry-search {
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+}
+.jerry-search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+}
+#toolbar.jerry-search #searchbar {
+  flex: 1 1 180px;
+  min-width: 0;
+  height: auto;
+  border: 1px solid var(--jerry-sep);
+  border-radius: 12px;
+  padding: .5rem .85rem;
+  font-family: inherit;
+  font-size: .9rem;
+  background: var(--jerry-fill);
+  color: var(--jerry-ink);
+  margin: 0;
+}
+#toolbar.jerry-search #searchbar:focus {
+  outline: none;
+  border-color: var(--jerry-blue);
+  background: var(--jerry-card);
+}
+.jerry-search-clear {
+  font-size: .8rem;
+  font-weight: 500;
+  color: var(--jerry-blue);
+  text-decoration: none;
+  white-space: nowrap;
+  padding: .25rem .4rem;
+}
+
+/* 알약 필터 줄 */
+#changelist-filter.jerry-filters {
+  flex: none;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: none;
+  display: flex;
+  flex-direction: column;
+  gap: .45rem;
+}
+.jerry-filter-row {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  min-width: 0;
+}
+.jerry-filter-label {
+  flex: 0 0 auto;
+  min-width: 4.5rem;
+  font-size: .78rem;
+  font-weight: 600;
+  color: var(--jerry-sub);
+}
+.jerry-filter-chips {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding: 1px 0;
+}
+.jerry-filter-chips::-webkit-scrollbar { display: none; }
+
+a.jerry-fchip, a.jerry-fchip:link, a.jerry-fchip:visited {
+  flex: 0 0 auto;
+  display: inline-block;
+  border-radius: 999px;
+  padding: .25rem .7rem;
+  font-size: .8rem;
+  font-weight: 500;
+  background: var(--jerry-fill);
+  color: var(--jerry-sub);
+  border: 1px solid var(--jerry-sep);
+  text-decoration: none;
+  white-space: nowrap;
+}
+a.jerry-fchip:hover { color: var(--jerry-ink); }
+a.jerry-fchip.active {
+  background: var(--jerry-blue-tint);
+  color: var(--jerry-blue);
+  border-color: var(--jerry-blue-tint);
+  font-weight: 600;
+}
+a.jerry-fchip.reset {
+  background: var(--jerry-red-tint);
+  color: var(--jerry-red-fg);
+  border-color: transparent;
+  font-weight: 600;
+}
+.jerry-filter-reset { display: flex; }
+
+/* 날짜 드릴다운(.toplinks)도 가로 알약 칩으로 */
+#changelist .toplinks {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: .35rem;
+  padding: .35rem 0 0;
+  margin: 0;
+  border-top: 1px solid var(--jerry-sep);
+  border-bottom: none;
+  scrollbar-width: none;
+}
+#changelist .toplinks::-webkit-scrollbar { display: none; }
+#changelist .toplinks a,
+#changelist .toplinks span {
+  flex: 0 0 auto;
+  border-radius: 999px;
+  padding: .2rem .65rem;
+  font-size: .78rem;
+  font-weight: 500;
+  background: var(--jerry-fill);
+  color: var(--jerry-sub);
+  text-decoration: none;
+  white-space: nowrap;
+}
+#changelist .toplinks a:hover {
+  color: var(--jerry-blue);
+  background: var(--jerry-blue-tint);
+}
+
+/* 2) 아래쪽 목록 카드 (액션 바 + 표/카드행 + 페이지) */
+.jerry-list-panel {
+  overflow: hidden;
+}
+
+#changelist .actions.jerry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  padding: .75rem 1rem;
+  margin: 0;
+  background: var(--jerry-card);
+  border-bottom: 1px solid var(--jerry-sep);
+  border-radius: 0;
+  color: var(--jerry-sub);
+}
+#changelist .actions.jerry-actions select {
+  flex: 0 1 240px;
+  min-width: 140px;
+  height: auto;
+  border: 1px solid var(--jerry-sep);
+  border-radius: 999px;
+  padding: .4rem .85rem;
+  font-family: inherit;
+  font-size: .85rem;
+  background: var(--jerry-fill);
+  color: var(--jerry-ink);
+}
+#changelist .actions.jerry-actions select:focus {
+  outline: none;
+  border-color: var(--jerry-blue);
+  background: var(--jerry-card);
+}
+#changelist .actions.jerry-actions .button { margin: 0; min-width: 0; }
+#changelist .actions.jerry-actions span.action-counter,
+#changelist .actions.jerry-actions span.all,
+#changelist .actions.jerry-actions span.question,
+#changelist .actions.jerry-actions span.clear {
+  flex: 0 1 auto;
+  font-size: .78rem;
+  color: var(--jerry-sub);
+  margin: 0 0 0 auto;
+}
+.jerry-mobile-all { display: none; }
+
+.jerry-empty {
+  margin: 0;
+  padding: 2.5rem 1rem;
+  text-align: center;
+  font-size: .9rem;
+  color: var(--jerry-sub);
+}
+
+/* ── 데스크톱 목록 테이블 (>= 640px) ───────────────────────── */
+#changelist .results {
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  overflow-x: auto;
+}
+#result_list {
+  width: 100%;
+  border-collapse: collapse;
+  border: none;
+}
+#result_list thead th {
+  background: #FAFAFC;
+  border-bottom: 1px solid var(--jerry-sep);
+  padding: .65rem .85rem;
+  font-size: .75rem;
+  font-weight: 600;
+  color: var(--jerry-sub);
+  text-transform: none;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+#result_list thead th .text { padding: 0; }
+#result_list thead th .text a,
+#result_list thead th .text span {
+  padding: 0;
+  color: var(--jerry-sub);
+  text-decoration: none;
+}
+#result_list thead th .text a:hover { color: var(--jerry-ink); }
+#result_list thead th.sorted { background: #F5F5F8; }
+#result_list thead th.sorted .text a { color: var(--jerry-ink); }
+#result_list thead th .sortoptions { padding: 0 0 0 .35rem; }
+
+#result_list tbody td,
+#result_list tbody th {
+  padding: .75rem .85rem;
+  font-size: .88rem;
+  vertical-align: middle;
+  border-bottom: 1px solid var(--jerry-sep);
+  background: transparent;
+}
+#result_list tbody tr:last-child > td,
+#result_list tbody tr:last-child > th {
+  border-bottom: none;
+}
+#result_list tbody tr:hover > td,
+#result_list tbody tr:hover > th {
+  background: #F9F9FB;
+}
+#result_list tbody tr.selected > td,
+#result_list tbody tr.selected > th,
+#result_list tbody tr:has(.action-select:checked) > td,
+#result_list tbody tr:has(.action-select:checked) > th {
+  background: var(--jerry-blue-tint);
+}
+
+#result_list th.action-checkbox-column,
+#result_list td.action-checkbox {
+  width: 2.5rem;
+  text-align: center;
+  padding-left: .85rem;
+  padding-right: .35rem;
+}
+#result_list input[type=checkbox],
+.jerry-mobile-all input[type=checkbox] {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--jerry-blue);
+  cursor: pointer;
+  vertical-align: middle;
+}
+#result_list th.column-open_count_col,
+#result_list td.field-open_count_col {
+  text-align: right;
+}
+
+/* 페이지네이션 */
+#changelist .paginator {
+  margin: 0;
+  padding: .7rem 1rem;
+  font-size: .8rem;
+  color: var(--jerry-sub);
+  background: var(--jerry-card);
+  border-top: 1px solid var(--jerry-sep);
+  border-bottom: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem;
+}
+#changelist .paginator a:link,
+#changelist .paginator a:visited,
+#changelist .paginator .this-page {
+  display: inline-block;
+  border-radius: 999px;
+  padding: .2rem .65rem;
+  font-size: .8rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+#changelist .paginator a:link,
+#changelist .paginator a:visited {
+  background: var(--jerry-fill);
+  color: var(--jerry-ink);
+}
+#changelist .paginator .this-page {
+  background: var(--jerry-blue);
+  color: #FFFFFF;
+}
+
+/* ── 모바일 카드형 리스트 (< 640px): 가로 스크롤 제거 ─────────── */
+@media (max-width: 639px) {
+  /* iOS Safari 가 입력창 탭 시 화면을 강제 확대하지 않도록 16px 고정 */
+  #toolbar.jerry-search #searchbar,
+  #changelist .actions.jerry-actions select,
+  input[type=text], input[type=password], input[type=email],
+  input[type=url], input[type=number], input[type=tel],
+  textarea, select, .vTextField {
+    font-size: 16px !important;
+  }
+
+  .jerry-filter-label {
+    min-width: 3.8rem;
+    font-size: .75rem;
+  }
+
+  /* 모바일 액션 바: [전체] [작업 선택…] [실행] 한 줄에 깔끔하게 */
+  .jerry-mobile-all {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    font-size: .82rem;
+    font-weight: 500;
+    color: var(--jerry-ink);
+    cursor: pointer;
+    margin-right: .15rem;
+  }
+  #changelist .actions.jerry-actions {
+    padding: .65rem .85rem;
+    gap: .45rem;
+  }
+  #changelist .actions.jerry-actions select {
+    flex: 1 1 120px;
+    min-width: 0;
+    padding: .38rem .75rem;
+  }
+  #changelist .actions.jerry-actions span.action-counter {
+    flex: 1 1 100%;
+    margin: .1rem 0 0;
+    font-size: .75rem;
+  }
+
+  /* 표를 모바일 카드 행 리스트로 변환 */
+  #changelist .results { overflow-x: visible; }
+  #result_list,
+  #result_list tbody {
+    display: block;
+    width: 100%;
+  }
+  #result_list thead { display: none; }
+
+  #result_list tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .35rem .65rem;
+    padding: .85rem 1rem;
+    border-bottom: 1px solid var(--jerry-sep);
+    position: relative;
+  }
+  #result_list tbody tr:has(> td.action-checkbox) {
+    padding-left: 2.75rem;
+  }
+  #result_list tbody td.action-checkbox {
+    position: absolute;
+    left: .9rem;
+    top: .95rem;
+    width: auto;
+    padding: 0;
+    border: none;
+  }
+  #result_list tbody td.action-checkbox input[type=checkbox] {
+    width: 18px;
+    height: 18px;
+  }
+
+  #result_list tbody td,
+  #result_list tbody th {
+    display: block;
+    padding: 0;
+    border: none;
+    width: auto;
+    font-size: .82rem;
+    color: var(--jerry-sub);
+    text-align: left !important;
+    white-space: normal;
+  }
+  #result_list tbody td:empty { display: none; }
+
+  /* 첫 번째 데이터 칸(기업명·공고 제목·구독자·키워드·요청 기업)은 윗줄 전체 폭 */
+  #result_list tbody tr > td:first-child:not(.action-checkbox),
+  #result_list tbody tr > th:first-child,
+  #result_list tbody td.action-checkbox + td,
+  #result_list tbody td.action-checkbox + th {
+    flex: 1 1 100%;
+    min-width: 0;
+    font-size: .95rem;
+    line-height: 1.4;
+    color: var(--jerry-ink);
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* ── 상세 · 수정 화면 (모듈 카드 & 모바일 폭 넘침 수정) ─────────── */
+.module, .inline-group {
   border-radius: 18px;
   border: none;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 8px 24px rgba(0, 0, 0, .045);
+  box-shadow: var(--jerry-shadow);
   overflow: hidden;
   background: var(--jerry-card);
+  margin-bottom: .85rem;
 }
 .module h2, .module caption, .inline-group h2 {
   background: var(--jerry-card);
   color: var(--jerry-ink);
-  font-size: 13px;
+  font-size: .88rem;
   font-weight: 600;
   letter-spacing: -0.01em;
-  padding: 14px 20px 10px;
+  padding: .9rem 1.25rem .65rem;
   border-bottom: 1px solid var(--jerry-sep);
   text-transform: none;
 }
-.module table th, .module table td { border-bottom: 1px solid var(--jerry-sep); }
 
-/* ── 버튼 ──────────────────────────────────────────────────── */
-.button, input[type=submit], input[type=button], .submit-row input, a.button {
-  border-radius: 999px;
-  padding: 8px 18px;
-  font-weight: 600;
-  font-size: 13px;
-  border: none;
-  box-shadow: none;
+fieldset.module .form-row {
+  border-bottom: 1px solid var(--jerry-sep);
+  padding: .75rem 1.25rem;
 }
+fieldset.module .form-row:last-child { border-bottom: none; }
+/* Django responsive.css 의 width: calc(100vw - 30px) 가 카드 밖으로 삐져나오는 현상 방지 */
+.aligned .form-row,
+.aligned .form-row > div {
+  width: 100% !important;
+  max-width: 100% !important;
+}
+.aligned label {
+  color: var(--jerry-sub);
+  font-weight: 600;
+  font-size: .82rem;
+}
+.help, .form-row div.help {
+  color: var(--jerry-sub);
+  font-size: .78rem;
+}
+
+input[type=text], input[type=password], input[type=email], input[type=url],
+input[type=number], input[type=tel], textarea, select, .vTextField, .vURLField {
+  border: 1px solid var(--jerry-sep);
+  border-radius: 12px;
+  padding: .5rem .75rem;
+  background: var(--jerry-fill);
+  color: var(--jerry-ink);
+  max-width: 100%;
+}
+input:focus, textarea:focus, select:focus, .vTextField:focus, .vURLField:focus {
+  outline: none;
+  border-color: var(--jerry-blue);
+  background: var(--jerry-card);
+}
+
+/* 인라인 테이블(구독자 화면 안의 키워드 목록) 모바일 가로 스크롤 허용 */
+.inline-group .tabular { overflow-x: auto; }
+.inline-group .tabular table { width: 100%; border-collapse: collapse; }
+.inline-group .tabular th,
+.inline-group .tabular td {
+  padding: .6rem .85rem;
+  border-bottom: 1px solid var(--jerry-sep);
+}
+
 .submit-row {
   border-radius: 18px;
   border: none;
   background: var(--jerry-card);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 8px 24px rgba(0, 0, 0, .045);
-  padding: 14px 20px;
+  box-shadow: var(--jerry-shadow);
+  padding: .85rem 1.25rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
 }
-.object-tools a, .object-tools a:link, .object-tools a:visited {
+.submit-row input, .submit-row a.deletelink, .submit-row a.closelink {
   border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-  text-transform: none;
-  letter-spacing: 0;
+  margin: 0;
 }
 
-/* ── 입력 ──────────────────────────────────────────────────── */
-input[type=text], input[type=password], input[type=email], input[type=url],
-input[type=number], input[type=tel], textarea, select, .vTextField {
-  border: 1px solid var(--jerry-sep);
-  border-radius: 10px;
-  padding: 7px 10px;
-  background: var(--jerry-card);
-  color: var(--jerry-ink);
-}
-input:focus, textarea:focus, select:focus, .vTextField:focus {
-  outline: none;
-  border-color: var(--jerry-blue);
+/* 알림 배너 */
+ul.messagelist { margin: 0 0 .85rem; padding: 0; }
+ul.messagelist li {
+  border-radius: 14px;
+  font-size: .85rem;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .04);
 }
 
-/* ── 목록 ──────────────────────────────────────────────────── */
-#changelist .actions {
-  background: var(--jerry-fill);
-  border: none;
-  border-radius: 12px;
-  margin-bottom: 10px;
-  color: var(--jerry-sub);
-}
-#changelist-filter { border-radius: 18px; background: var(--jerry-card); }
-#changelist-filter h2 { border-radius: 18px 18px 0 0; }
-#changelist table thead th { background: var(--jerry-card); }
-tr:hover > td, tr:hover > th { background: var(--jerry-fill); }
-.paginator { border-top: 1px solid var(--jerry-sep); background: var(--jerry-card); }
-
-/* ── 로그인(비상구 :8080 에서만 보인다. 평소엔 슬랙 로그인으로 자동 통과) ── */
+/* 로그인(비상구 :8080 전용) */
 body.login #container {
-  max-width: 420px;
+  max-width: 400px;
   margin: 8vh auto 0;
-  padding: 1.5rem 1.5rem 1.25rem;
+  padding: 1.75rem 1.5rem 1.5rem;
   border-radius: 18px;
-  border: none;
   background: var(--jerry-card);
   box-shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 12px 40px rgba(0, 0, 0, .08);
 }
-body.login .jerry-title { font-size: 1.5rem; margin-bottom: 1rem; }
+body.login .jerry-nav,
+body.login .jerry-tabs { display: none; }
+body.login .jerry-title { font-size: 1.45rem; margin-bottom: 1rem; text-align: center; }
 body.login #content { padding: 0; }
-body.login .submit-row { box-shadow: none; padding: 0; background: transparent; }
+body.login .submit-row { box-shadow: none; padding: .5rem 0 0; background: transparent; }
 body.login .submit-row input[type=submit] { width: 100%; }
 
-/* ── 메시지 ────────────────────────────────────────────────── */
-ul.messagelist li { border-radius: 12px; font-size: 13px; }
-
-/* ── 목록 테이블 ───────────────────────────────────────────── */
-#changelist .results {
-  border-radius: 18px;
-  overflow: hidden;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 8px 24px rgba(0, 0, 0, .045);
-  background: var(--jerry-card);
-}
-#changelist table { border: none; }
-#changelist table thead th {
-  border-bottom: 1px solid var(--jerry-sep);
-  font-weight: 600;
-  color: var(--jerry-sub);
-}
-#changelist table thead th a { color: var(--jerry-sub); }
-#changelist-form .results + .paginator { border-radius: 0 0 18px 18px; }
-
-/* ── 변경 화면 ─────────────────────────────────────────────── */
-.change-form .module { margin-bottom: 12px; }
-fieldset.module .form-row { border-bottom: 1px solid var(--jerry-sep); padding: 10px 20px; }
-fieldset.module .form-row:last-child { border-bottom: none; }
-.aligned label { color: var(--jerry-sub); font-weight: 500; }
-.help, .form-row div.help { color: var(--jerry-sub); font-size: 12px; }
-.submit-row a.deletelink { border-radius: 999px; }
-
-/* 상단 고정 영역이 헤더와 이어지도록 */
 .sticky { background: var(--jerry-bg); }

@@ -10,9 +10,12 @@
    이 블록을 비우면 dark_mode.css 와 theme.js 가 아예 안 실린다. {% endcomment %}
 {% block dark-mode-vars %}{% endblock %}
 
-{% block extrastyle %}{{ block.super }}
-{% comment %}?v= 는 CSS 를 바꿀 때마다 올린다. 브라우저가 옛 파일을 캐시에서 계속 쓰지 않게.{% endcomment %}
-<link rel="stylesheet" href="{% static 'admin-theme.css' %}?v=4">
+{% block responsive %}
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="stylesheet" href="{% static 'admin/css/responsive.css' %}">
+{% if LANGUAGE_BIDI %}<link rel="stylesheet" href="{% static 'admin/css/responsive_rtl.css' %}">{% endif %}
+{% comment %}changelists.css · forms.css · responsive.css 보다 뒤에 실려야 모바일 기본 규칙에 덮이지 않는다. ?v= 는 캐시 무효화용.{% endcomment %}
+<link rel="stylesheet" href="{% static 'admin-theme.css' %}?v=5">
 {% endblock %}
 
 {% block header %}
@@ -45,6 +48,10 @@
 {% block footer %}{{ block.super }}
 <script>
   (function () {
+    var activeTab = document.querySelector('.jerry-tabs a.active');
+    if (activeTab && activeTab.scrollIntoView) {
+      activeTab.scrollIntoView({ block: 'nearest', inline: 'center' });
+    }
     var lo = document.getElementById('jerry-logout');
     if (!lo) return;
     lo.addEventListener('click', async function (e) {

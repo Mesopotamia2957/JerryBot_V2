@@ -558,8 +558,38 @@ class AdminOpsTests(TestCase):
         services.sync_companies()
         for path in ['/admin/', '/admin/Crawling_App/company/', '/admin/Crawling_App/jobposting/',
                      '/admin/Crawling_App/subscriber/', '/admin/Crawling_App/keyword/',
-                     '/admin/Crawling_App/notification/']:
+                     '/admin/Crawling_App/notification/', '/admin/Crawling_App/crawlrequest/']:
             self.assertEqual(self.client.get(path).status_code, 200, path)
+
+    def test_admin_ui_pills_filters_and_stylesheet_order(self):
+        """테마 CSS 가 responsive.css 뒤에 실리고, 데이터가 있는 모든 목록이 알약 배지·필터 칩으로 그려지는지."""
+        import re
+        from .models import CrawlRequest
+
+        services.sync_companies()
+        naver = Company.objects.get(code='naver')
+        Company.objects.filter(code='kakao').update(last_crawl_ok=False, last_crawl_error='셀렉터 불일치')
+        new_posts, _ = services.store_postings(naver, [row('백엔드 개발자', 'https://ex.com/1')])
+        sub, _ = services.get_or_create_subscriber('U1', display_name='재열')
+        services.add_keywords(sub, ['백엔드'])
+        Notification.objects.create(subscriber=sub, posting=new_posts[0])
+        CrawlRequest.objects.create(requester=sub, company_name='토스', url='https://toss.im/career', note='추가 요청')
+
+        for path in ['/admin/Crawling_App/company/', '/admin/Crawling_App/jobposting/',
+                     '/admin/Crawling_App/subscriber/', '/admin/Crawling_App/keyword/',
+                     '/admin/Crawling_App/notification/', '/admin/Crawling_App/crawlrequest/']:
+            res = self.client.get(path)
+            self.assertEqual(res.status_code, 200, path)
+            html = res.content.decode()
+            # admin-theme.css 가 responsive.css 보다 뒤에 와야 모바일 스타일이 덮이지 않는다
+            self.assertGreater(html.index('admin-theme.css'), html.index('responsive.css'), path)
+            # 중첩 <a> 태그 방지
+            self.assertIsNone(re.search(r'<a\b[^>]*>(?:(?!</a).)*<a\b', html, re.S), path)
+
+        company_html = self.client.get('/admin/Crawling_App/company/').content.decode()
+        self.assertIn('jerry-pill ok', company_html)
+        self.assertIn('jerry-pill bad', company_html)
+        self.assertIn('jerry-fchip', company_html)
 
 
 @override_settings(TRUST_PROXY_ADMIN_HEADER=True)

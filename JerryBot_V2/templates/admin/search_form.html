@@ -1,0 +1,20 @@
+{% load i18n %}
+{% if cl.search_fields %}
+<div id="toolbar" class="jerry-search">
+  <form id="changelist-search" method="get" role="search">
+    <div class="jerry-search-row">
+      <input type="search" name="{{ search_var }}" value="{{ cl.query }}" id="searchbar" placeholder="검색어 입력…"{% if cl.search_help_text %} aria-describedby="searchbar_helptext"{% endif %}>
+      <button type="submit" class="jerry-btn primary">검색</button>
+      {% if show_result_count %}
+        <a class="jerry-search-clear" href="?{% if cl.is_popup %}{{ is_popup_var }}=1{% if cl.add_facets %}&{% endif %}{% endif %}{% if cl.add_facets %}{{ is_facets_var }}{% endif %}">전체 보기 ({{ cl.result_count }}/{{ cl.full_result_count }})</a>
+      {% endif %}
+      {% for pair in cl.params.items %}
+        {% if pair.0 != search_var %}<input type="hidden" name="{{ pair.0 }}" value="{{ pair.1 }}">{% endif %}
+      {% endfor %}
+    </div>
+    {% if cl.search_help_text %}
+      <div class="help" id="searchbar_helptext">{{ cl.search_help_text }}</div>
+    {% endif %}
+  </form>
+</div>
+{% endif %}

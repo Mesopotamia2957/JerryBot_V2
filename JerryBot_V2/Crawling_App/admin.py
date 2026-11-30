@@ -10,8 +10,11 @@ import sys
 
 from django.conf import settings
 from django.contrib import admin, messages
+from django.contrib.admin.helpers import ActionForm
 from django.db.models import Count, Q
-from django.utils.html import format_html
+from django.urls import reverse
+from django.utils import timezone
+from django.utils.html import format_html, format_html_join
 
 from .models import Company, CrawlRequest, JobPosting, Keyword, Notification, Subscriber
 from .sites import get_spec
@@ -23,15 +26,50 @@ admin.site.index_title = '한눈에'
 admin.site.enable_nav_sidebar = False
 
 
+def _pill(label, tone='muted'):
+    """포털·자금관리·볼트와 같은 알약 배지(ok / warn / bad / run / muted)."""
+    return format_html('<span class="jerry-pill {}">{}</span>', tone, label)
+
+
+def _fmt_dt(value):
+    """긴 한글 날짜('2026년 11월 30일 6:00 오후') 대신 '11.30 18:00' 형식으로 짧게 표시한다."""
+    if not value:
+        return format_html('<span class="jerry-muted">-</span>')
+    local = timezone.localtime(value)
+    now_year = timezone.localtime(timezone.now()).year
+    fmt = '%m.%d %H:%M' if local.year == now_year else '%y.%m.%d %H:%M'
+    return format_html('<span class="jerry-dt">{}</span>', local.strftime(fmt))
+
+
+class JerryActionForm(ActionForm):
+    """기본 '---------' 대신 무엇을 고르는 칸인지 바로 보이게 바꾼다."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        choices = list(self.fields['action'].choices)
+        if choices and choices[0][0] == '':
+            choices[0] = ('', '작업 선택…')
+            self.fields['action'].choices = choices
+
+
 class JerryModelAdmin(admin.ModelAdmin):
     """목록 화면 제목을 Django 기본 "변경할 ○○ 선택" 대신 모델 이름(예: "기업")으로.
 
     위쪽 탭과 같은 이름이라 지금 어느 화면인지 바로 보인다. 다른 동작은 ModelAdmin 그대로다.
     """
 
+    action_form = JerryActionForm
+
     def changelist_view(self, request, extra_context=None):
         extra_context = {'title': self.model._meta.verbose_name_plural, **(extra_context or {})}
         return super().changelist_view(request, extra_context)
+
+    def get_actions(self, request):
+        actions = super().get_actions(request)
+        if 'delete_selected' in actions:
+            func, name, _ = actions['delete_selected']
+            actions['delete_selected'] = (func, name, '선택 항목 삭제')
+        return actions
 
 
 def spawn_crawl(codes, notify=True):
@@ -62,9 +100,8 @@ class CompanyAdmin(JerryModelAdmin):
     코드 값으로 덮어써져 혼란만 생기므로 읽기 전용으로 뒀다.
     """
 
-    list_display = ['name', 'code', 'site_link', 'paused', 'code_status', 'open_count',
-                    'last_crawled_at', 'last_crawl_ok', 'error_short']
-    list_editable = ['paused']
+    list_display = ['company_info', 'state_badge', 'open_count_col', 'crawled_info', 'site_link']
+    list_display_links = None
     list_filter = ['paused', 'is_active', 'last_crawl_ok']
     search_fields = ['name', 'code']
     ordering = ['name']
@@ -78,15 +115,42 @@ class CompanyAdmin(JerryModelAdmin):
         """기업 추가 버튼을 없앤다 — 기업을 늘리는 방법은 sites.py 에 SiteSpec 을 넣는 것이다."""
         return False
 
+    def get_actions(self, request):
+        """기업은 sites.py 코드가 정본이라 목록에서 실수로 지우지 않게 삭제 액션을 뺀다."""
+        actions = super().get_actions(request)
+        actions.pop('delete_selected', None)
+        return actions
+
     def get_queryset(self, request):
         """목록에 '진행 중 공고 수'를 같이 세어 온다. 행마다 세면 기업 수만큼 쿼리가 나간다."""
         return super().get_queryset(request).annotate(
             open_count=Count('postings', filter=Q(postings__is_open=True)))
 
-    @admin.display(description='채용 페이지')
+    @admin.display(description='기업', ordering='name')
+    def company_info(self, obj):
+        """기업명(상세 링크)과 식별자 코드를 한 칸에 묶어 가로 폭을 아낀다."""
+        url = reverse('admin:Crawling_App_company_change', args=[obj.pk])
+        return format_html(
+            '<a class="jerry-row-title" href="{}">{}</a> <span class="jerry-code">{}</span>',
+            url, obj.name, obj.code,
+        )
+
+    @admin.display(description='상태')
+    def state_badge(self, obj):
+        """Company.state 네 가지 상태를 다른 화면과 같은 알약 배지로 표시한다."""
+        tones = {
+            'ok': ('정상', 'ok'),
+            'paused': ('일시 중지', 'warn'),
+            'failing': ('크롤링 실패', 'bad'),
+            'retired': ('코드 제외', 'muted'),
+        }
+        label, tone = tones.get(obj.state, ('확인 필요', 'muted'))
+        return _pill(label, tone)
+
+    @admin.display(description='원본')
     def site_link(self, obj):
         """채용 페이지를 새 탭으로 여는 링크. 셀렉터가 깨졌을 때 원본을 바로 보려고 둔다."""
-        return format_html('<a href="{}" target="_blank" rel="noopener">열기</a>', obj.career_url)
+        return format_html('<a class="jerry-ext" href="{}" target="_blank" rel="noopener">채용 페이지 ↗</a>', obj.career_url)
 
     @admin.display(description='코드 상태')
     def code_status(self, obj):
@@ -102,15 +166,19 @@ class CompanyAdmin(JerryModelAdmin):
             return f'코드에서 중단: {spec.disabled_reason}'
         return '정상'
 
-    @admin.display(description='진행 중 공고', ordering='open_count')
-    def open_count(self, obj):
+    @admin.display(description='진행 공고', ordering='open_count')
+    def open_count_col(self, obj):
         """get_queryset 에서 annotate 한 값. 정렬도 그 컬럼으로 된다."""
-        return obj.open_count
+        cls = 'jerry-num' if obj.open_count else 'jerry-num jerry-muted'
+        return format_html('<span class="{}">{}건</span>', cls, obj.open_count)
 
-    @admin.display(description='마지막 오류')
-    def error_short(self, obj):
-        """목록이 밀리지 않게 오류를 80자만. 전문은 상세 화면에서 본다."""
-        return (obj.last_crawl_error or '')[:80]
+    @admin.display(description='마지막 크롤링', ordering='last_crawled_at')
+    def crawled_info(self, obj):
+        """마지막 크롤링 시각과 실패 사유(있을 때만)를 함께 보여준다."""
+        dt_html = _fmt_dt(obj.last_crawled_at)
+        if not obj.last_crawl_ok and obj.last_crawl_error:
+            return format_html('{}<div class="jerry-err">{}</div>', dt_html, obj.last_crawl_error[:80])
+        return dt_html
 
     @admin.action(description='지금 크롤링 (신규 공고 알림 포함)')
     def crawl_now(self, request, queryset):
@@ -155,7 +223,8 @@ class JobPostingAdmin(JerryModelAdmin):
     사람이 직접 닫을 때 쓴다.
     """
 
-    list_display = ['title_link', 'company', 'meta', 'is_open', 'first_seen_at', 'closed_at']
+    list_display = ['posting_info', 'company', 'status_badge', 'seen_info', 'detail_link']
+    list_display_links = None
     list_filter = ['is_open', 'company']
     search_fields = ['title', 'meta']
     date_hierarchy = 'first_seen_at'
@@ -168,15 +237,46 @@ class JobPostingAdmin(JerryModelAdmin):
         """공고는 크롤링 결과라 사람이 만들 일이 없다."""
         return False
 
+    def get_actions(self, request):
+        """공고는 지우지 않고 마감 처리하는 것이 원칙이므로 일괄 삭제 액션을 숨긴다."""
+        actions = super().get_actions(request)
+        actions.pop('delete_selected', None)
+        return actions
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related('company')
+
     @admin.display(description='공고', ordering='title')
-    def title_link(self, obj):
-        """제목 자체를 공고 링크로. 목록에서 바로 원문을 열 수 있게."""
-        return format_html('<a href="{}" target="_blank" rel="noopener">{}</a>', obj.url, obj.title)
+    def posting_info(self, obj):
+        """제목 자체를 원문 링크로 두고, 부가정보가 있을 때만 아래 작은 줄로 붙인다."""
+        title_html = format_html(
+            '<a class="jerry-row-title" href="{}" target="_blank" rel="noopener">{} ↗</a>',
+            obj.url, obj.title,
+        )
+        if obj.meta:
+            meta_text = f'{obj.meta_label} · {obj.meta}' if obj.meta_label else obj.meta
+            return format_html('{}<div class="jerry-subline">{}</div>', title_html, meta_text)
+        return title_html
+
+    @admin.display(description='상태', ordering='is_open')
+    def status_badge(self, obj):
+        return _pill('진행 중', 'ok') if obj.is_open else _pill('마감', 'muted')
+
+    @admin.display(description='수집 시각', ordering='first_seen_at')
+    def seen_info(self, obj):
+        seen = _fmt_dt(obj.first_seen_at)
+        if not obj.is_open and obj.closed_at:
+            return format_html('{} <span class="jerry-muted">→</span> {}', seen, _fmt_dt(obj.closed_at))
+        return seen
+
+    @admin.display(description='상세')
+    def detail_link(self, obj):
+        url = reverse('admin:Crawling_App_jobposting_change', args=[obj.pk])
+        return format_html('<a class="jerry-ext" href="{}">정보</a>', url)
 
     @admin.action(description='마감 처리')
     def mark_closed(self, request, queryset):
         """사람이 직접 마감 처리한다. 크롤러가 놓친 공고를 손으로 닫을 때 쓴다."""
-        from django.utils import timezone
         n = queryset.filter(is_open=True).update(is_open=False, closed_at=timezone.now())
         self.message_user(request, f'{n}건을 마감 처리했습니다.')
 
@@ -195,28 +295,77 @@ class KeywordInline(admin.TabularInline):
 
 @admin.register(Subscriber)
 class SubscriberAdmin(JerryModelAdmin):
-    """구독자와 그 사람의 키워드. 알림 on/off 를 목록에서 바로 바꿀 수 있다."""
+    """구독자와 그 사람의 키워드. 알림 on/off 를 액션이나 상세 화면에서 바꿀 수 있다."""
 
-    list_display = ['slack_user_id', 'display_name', 'keyword_summary', 'notify_enabled', 'created_at']
-    list_editable = ['notify_enabled']
+    list_display = ['subscriber_info', 'notify_badge', 'keyword_chips', 'created_col']
+    list_display_links = None
     list_filter = ['notify_enabled']
     search_fields = ['slack_user_id', 'display_name']
     inlines = [KeywordInline]
+    actions = ['enable_notify', 'disable_notify']
 
-    @admin.display(description='키워드')
-    def keyword_summary(self, obj):
-        """목록에서 키워드를 한 줄로 훑어보기 위한 요약."""
-        return ', '.join(obj.keyword_list()) or '-'
+    def get_queryset(self, request):
+        return super().get_queryset(request).prefetch_related('keywords')
+
+    @admin.display(description='구독자', ordering='display_name')
+    def subscriber_info(self, obj):
+        url = reverse('admin:Crawling_App_subscriber_change', args=[obj.pk])
+        if obj.display_name:
+            return format_html(
+                '<a class="jerry-row-title" href="{}">{}</a> <span class="jerry-code">{}</span>',
+                url, obj.display_name, obj.slack_user_id,
+            )
+        return format_html('<a class="jerry-row-title" href="{}">{}</a>', url, obj.slack_user_id)
+
+    @admin.display(description='DM 알림', ordering='notify_enabled')
+    def notify_badge(self, obj):
+        return _pill('켜짐', 'ok') if obj.notify_enabled else _pill('꺼짐', 'muted')
+
+    @admin.display(description='등록 키워드')
+    def keyword_chips(self, obj):
+        """목록에서 키워드를 채용공고 화면과 같은 알약 태그로 보여준다."""
+        words = [kw.text for kw in obj.keywords.all()]
+        if not words:
+            return format_html('<span class="jerry-muted">없음</span>')
+        chips = format_html_join('', '<span class="jerry-chip">{}</span>', ((w,) for w in words))
+        return format_html('<div class="jerry-chips">{}</div>', chips)
+
+    @admin.display(description='등록 시각', ordering='created_at')
+    def created_col(self, obj):
+        return _fmt_dt(obj.created_at)
+
+    @admin.action(description='DM 알림 켜기')
+    def enable_notify(self, request, queryset):
+        n = queryset.update(notify_enabled=True)
+        self.message_user(request, f'{n}명의 DM 알림을 켰습니다.')
+
+    @admin.action(description='DM 알림 끄기')
+    def disable_notify(self, request, queryset):
+        n = queryset.update(notify_enabled=False)
+        self.message_user(request, f'{n}명의 DM 알림을 껐습니다.')
 
 
 @admin.register(Keyword)
 class KeywordAdmin(JerryModelAdmin):
     """키워드 전체 목록. '이 단어를 누가 등록했나'를 반대 방향으로 찾을 때 쓴다."""
 
-    list_display = ['text', 'subscriber', 'created_at']
+    list_display = ['keyword_chip', 'subscriber', 'created_col']
+    list_display_links = None
     list_filter = ['subscriber']
     search_fields = ['text']
     ordering = ['subscriber', 'text']
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related('subscriber')
+
+    @admin.display(description='키워드', ordering='text')
+    def keyword_chip(self, obj):
+        url = reverse('admin:Crawling_App_keyword_change', args=[obj.pk])
+        return format_html('<a class="jerry-row-title" href="{}"><span class="jerry-chip">{}</span></a>', url, obj.text)
+
+    @admin.display(description='추가 시각', ordering='created_at')
+    def created_col(self, obj):
+        return _fmt_dt(obj.created_at)
 
 
 @admin.register(Notification)
@@ -226,15 +375,33 @@ class NotificationAdmin(JerryModelAdmin):
     여기 행이 있으면 다시 보내지 않으므로, 지우면 같은 공고가 재발송된다.
     """
 
-    list_display = ['sent_at', 'subscriber', 'posting']
+    list_display = ['posting_info', 'subscriber', 'sent_col']
+    list_display_links = None
     list_filter = ['subscriber']
     date_hierarchy = 'sent_at'
     ordering = ['-sent_at']
     readonly_fields = ['subscriber', 'posting', 'sent_at']
+    actions = None
 
     def has_add_permission(self, request):
         """발송 기록은 배치가 남기는 것이라 손으로 만들지 않는다."""
         return False
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related('subscriber', 'posting__company')
+
+    @admin.display(description='공고', ordering='posting__title')
+    def posting_info(self, obj):
+        detail = reverse('admin:Crawling_App_notification_change', args=[obj.pk])
+        return format_html(
+            '<a class="jerry-row-title" href="{}" target="_blank" rel="noopener">{} ↗</a> '
+            '<span class="jerry-code">{}</span> · <a class="jerry-ext" href="{}">기록</a>',
+            obj.posting.url, obj.posting.title, obj.posting.company.name, detail,
+        )
+
+    @admin.display(description='보낸 시각', ordering='sent_at')
+    def sent_col(self, obj):
+        return _fmt_dt(obj.sent_at)
 
 
 def _notify_requester(crawl_request, message):
@@ -252,7 +419,8 @@ def _notify_requester(crawl_request, message):
 class CrawlRequestAdmin(JerryModelAdmin):
     """크롤링 추가 요청 게시판. 사람은 /api/jobs/requests/ 로 올리고, 처리는 여기서 한다."""
 
-    list_display = ['company_name', 'url_link', 'requester', 'status', 'created_at']
+    list_display = ['request_info', 'status_badge', 'requester', 'created_col', 'url_link']
+    list_display_links = None
     list_filter = ['status']
     search_fields = ['company_name', 'url', 'requester__slack_user_id', 'requester__display_name']
     date_hierarchy = 'created_at'
@@ -265,10 +433,37 @@ class CrawlRequestAdmin(JerryModelAdmin):
         """요청은 사용자가 웹 화면(/api/jobs/requests/)에서 만든다. 관리자는 처리만 한다."""
         return False
 
-    @admin.display(description='채용 페이지')
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related('requester')
+
+    @admin.display(description='요청 기업', ordering='company_name')
+    def request_info(self, obj):
+        url = reverse('admin:Crawling_App_crawlrequest_change', args=[obj.pk])
+        title = format_html('<a class="jerry-row-title" href="{}">{}</a>', url, obj.company_name)
+        if obj.note:
+            return format_html('{}<div class="jerry-subline">{}</div>', title, obj.note[:80])
+        return title
+
+    @admin.display(description='상태', ordering='status')
+    def status_badge(self, obj):
+        """JobsApp 의 StatusBadge 와 같은 색으로 진행 상태를 표시한다."""
+        tones = {
+            'pending': ('대기', 'muted'),
+            'in_progress': ('진행 중', 'run'),
+            'done': ('완료', 'ok'),
+            'rejected': ('반려', 'bad'),
+        }
+        label, tone = tones.get(obj.status, (obj.get_status_display(), 'muted'))
+        return _pill(label, tone)
+
+    @admin.display(description='요청 시각', ordering='created_at')
+    def created_col(self, obj):
+        return _fmt_dt(obj.created_at)
+
+    @admin.display(description='원본')
     def url_link(self, obj):
         """요청자가 낸 채용 페이지를 새 탭으로. 이걸 보고 sites.py 에 SiteSpec 을 만든다."""
-        return format_html('<a href="{}" target="_blank" rel="noopener">열기</a>', obj.url)
+        return format_html('<a class="jerry-ext" href="{}" target="_blank" rel="noopener">채용 페이지 ↗</a>', obj.url)
 
     @admin.action(description='진행 중으로 변경')
     def mark_in_progress(self, request, queryset):

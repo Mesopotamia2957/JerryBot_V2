@@ -1,0 +1,8 @@
+<div class="jerry-filter-row">
+  <span class="jerry-filter-label">{{ title }}</span>
+  <div class="jerry-filter-chips">
+    {% for choice in choices %}
+      <a class="jerry-fchip{% if choice.selected %} active{% endif %}" href="{{ choice.query_string|iriencode }}">{{ choice.display }}</a>
+    {% endfor %}
+  </div>
+</div>
