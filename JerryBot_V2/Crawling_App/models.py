@@ -19,22 +19,23 @@ from django.utils import timezone
 class Company(models.Model):
     """크롤링 대상 기업. code 는 API 경로와 슬랙 명령어에 함께 쓰인다."""
 
-    code = models.SlugField(max_length=50, unique=True)   # 'naver' 처럼 URL·슬랙 명령어에 그대로 쓰는 식별자
-    name = models.CharField(max_length=100)               # 화면·알림에 보이는 이름 ('네이버')
-    career_url = models.URLField()                        # 채용 페이지 주소. 크롤링 시작점
+    code = models.SlugField(max_length=50, unique=True, verbose_name='코드')   # 'naver' 처럼 URL·슬랙 명령어에 그대로 쓰는 식별자
+    name = models.CharField(max_length=100, verbose_name='이름')  # 화면·알림에 보이는 이름 ('네이버')
+    career_url = models.URLField(verbose_name='채용 페이지 주소')  # 채용 페이지 주소. 크롤링 시작점
     # 코드(sites.py)에 정의가 살아 있는지. sync_companies 가 맞춰 준다. 사람이 끄는 스위치는 paused 쪽이다.
-    is_active = models.BooleanField(default=True)
+    is_active = models.BooleanField(default=True, verbose_name='코드에 있음')
     # 관리자 화면에서 끄는 스위치. is_active 는 코드(sites.py)의 상태를 비추고, paused 는 사람이 정한다.
     paused = models.BooleanField(default=False, verbose_name='일시 중지',
                                  help_text='켜면 배치 크롤링에서 제외한다. 기존 공고는 유지된다.')
     # 마지막 크롤링 결과. 배치가 조용히 실패해도 관리자 화면에서 바로 보이게 남긴다.
-    last_crawled_at = models.DateTimeField(null=True, blank=True)
-    last_crawl_ok = models.BooleanField(default=True)
-    last_crawl_error = models.TextField(blank=True, default='')   # 실패 사유 원문(최대 2000자로 잘라 저장)
+    last_crawled_at = models.DateTimeField(null=True, blank=True, verbose_name='마지막 크롤링')
+    last_crawl_ok = models.BooleanField(default=True, verbose_name='마지막 결과 정상')
+    last_crawl_error = models.TextField(blank=True, default='', verbose_name='마지막 오류 원문')  # 실패 사유 원문(최대 2000자로 잘라 저장)
 
     class Meta:
         ordering = ['name']
-        verbose_name_plural = 'companies'
+        verbose_name = '기업'
+        verbose_name_plural = '기업'
 
     def __str__(self):
         return self.name
@@ -83,26 +84,28 @@ class JobPostingQuerySet(models.QuerySet):
 class JobPosting(models.Model):
     """크롤링으로 수집한 채용 공고 한 건."""
 
-    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name='postings')
-    title = models.CharField(max_length=500)
-    url = models.URLField(max_length=1000)     # 상세 페이지. 못 뽑는 사이트는 목록 URL 이 들어간다
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name='postings', verbose_name='기업')
+    title = models.CharField(max_length=500, verbose_name='제목')
+    url = models.URLField(max_length=1000, verbose_name='주소')  # 상세 페이지. 못 뽑는 사이트는 목록 URL 이 들어간다
     # 사이트마다 다른 부가 정보(직군·경력·마감일 등). 키워드 매칭은 title 과 이 값을 같이 본다.
-    meta = models.CharField(max_length=255, blank=True, default='')
-    meta_label = models.CharField(max_length=20, blank=True, default='')   # meta 가 무엇인지 ('경력', '직군')
+    meta = models.CharField(max_length=255, blank=True, default='', verbose_name='부가 정보')
+    meta_label = models.CharField(max_length=20, blank=True, default='', verbose_name='부가 정보 종류')  # meta 가 무엇인지 ('경력', '직군')
 
     # 같은 공고를 다시 수집했을 때 중복 저장을 막는 키
     fingerprint = models.CharField(max_length=64, db_index=True)
 
     # 마감돼도 행을 지우지 않고 닫기만 한다. 언제 올라와 언제 사라졌는지를 남기기 위해서다.
-    is_open = models.BooleanField(default=True)
-    first_seen_at = models.DateTimeField(default=timezone.now)   # 처음 수집한 시각 = 공고 피드의 '날짜'
-    last_seen_at = models.DateTimeField(default=timezone.now)    # 마지막으로 목록에서 본 시각
-    closed_at = models.DateTimeField(null=True, blank=True)      # 목록에서 사라진 것을 확인한 시각
+    is_open = models.BooleanField(default=True, verbose_name='진행 중')
+    first_seen_at = models.DateTimeField(default=timezone.now, verbose_name='처음 본 시각')  # 처음 수집한 시각 = 공고 피드의 '날짜'
+    last_seen_at = models.DateTimeField(default=timezone.now, verbose_name='마지막으로 본 시각')  # 마지막으로 목록에서 본 시각
+    closed_at = models.DateTimeField(null=True, blank=True, verbose_name='마감 확인 시각')  # 목록에서 사라진 것을 확인한 시각
 
     objects = JobPostingQuerySet.as_manager()
 
     class Meta:
         ordering = ['-first_seen_at', 'title']
+        verbose_name = '공고'
+        verbose_name_plural = '공고'
         constraints = [
             models.UniqueConstraint(fields=['company', 'fingerprint'], name='uniq_posting_per_company'),
         ]
@@ -129,16 +132,18 @@ class Subscriber(models.Model):
     """슬랙 사용자 한 명의 구독 상태."""
 
     # 슬랙 사용자 ID. 자금관리 user_mst.slack_user_id 와 같은 값이라 두 서비스를 잇는 공통 키가 된다.
-    slack_user_id = models.CharField(max_length=50, unique=True)
+    slack_user_id = models.CharField(max_length=50, unique=True, verbose_name='슬랙 사용자 ID')
     # 알림을 보낼 대화방. 비어 있으면 slack_user_id 로 보내고, 그러면 슬랙이 DM 으로 처리한다.
     # 공개 채널 ID 는 일부러 저장하지 않는다(handlers.py) — 개인 알림이 채널에 노출되기 때문.
-    slack_channel_id = models.CharField(max_length=50, blank=True, default='')
-    display_name = models.CharField(max_length=100, blank=True, default='')
-    notify_enabled = models.BooleanField(default=True)   # 끄면 키워드는 남기고 발송만 멈춘다
-    created_at = models.DateTimeField(auto_now_add=True)
+    slack_channel_id = models.CharField(max_length=50, blank=True, default='', verbose_name='알림 대화방 ID')
+    display_name = models.CharField(max_length=100, blank=True, default='', verbose_name='이름')
+    notify_enabled = models.BooleanField(default=True, verbose_name='알림 받기')  # 끄면 키워드는 남기고 발송만 멈춘다
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='등록 시각')
 
     class Meta:
         ordering = ['slack_user_id']
+        verbose_name = '구독자'
+        verbose_name_plural = '구독자'
 
     def __str__(self):
         return self.display_name or self.slack_user_id
@@ -151,12 +156,14 @@ class Subscriber(models.Model):
 class Keyword(models.Model):
     """구독자가 등록한 관심 키워드. 저장 시 소문자로 정규화한다."""
 
-    subscriber = models.ForeignKey(Subscriber, on_delete=models.CASCADE, related_name='keywords')
-    text = models.CharField(max_length=100)
-    created_at = models.DateTimeField(auto_now_add=True)
+    subscriber = models.ForeignKey(Subscriber, on_delete=models.CASCADE, related_name='keywords', verbose_name='구독자')
+    text = models.CharField(max_length=100, verbose_name='키워드')
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='추가 시각')
 
     class Meta:
         ordering = ['text']
+        verbose_name = '키워드'
+        verbose_name_plural = '키워드'
         constraints = [
             models.UniqueConstraint(fields=['subscriber', 'text'], name='uniq_keyword_per_subscriber'),
         ]
@@ -188,17 +195,19 @@ class CrawlRequest(models.Model):
         ('rejected', '반려'),
     ]
 
-    requester = models.ForeignKey(Subscriber, on_delete=models.CASCADE, related_name='crawl_requests')
+    requester = models.ForeignKey(Subscriber, on_delete=models.CASCADE, related_name='crawl_requests', verbose_name='요청자')
     company_name = models.CharField(max_length=100, verbose_name='기업/사이트 이름')
     url = models.URLField(max_length=1000, verbose_name='채용공고 페이지 주소')
     note = models.TextField(blank=True, default='', verbose_name='요청 메모')
-    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending', verbose_name='상태')
     admin_note = models.TextField(blank=True, default='', verbose_name='관리자 답변')
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='요청 시각')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='수정 시각')
 
     class Meta:
         ordering = ['-created_at']
+        verbose_name = '크롤링 요청'
+        verbose_name_plural = '크롤링 요청'
 
     def __str__(self):
         return f'[{self.get_status_display()}] {self.company_name} ({self.requester})'
@@ -207,14 +216,16 @@ class CrawlRequest(models.Model):
 class Notification(models.Model):
     """이미 보낸 공고를 기록해 같은 공고를 두 번 알리지 않도록 한다."""
 
-    subscriber = models.ForeignKey(Subscriber, on_delete=models.CASCADE, related_name='notifications')
-    posting = models.ForeignKey(JobPosting, on_delete=models.CASCADE, related_name='notifications')
-    sent_at = models.DateTimeField(default=timezone.now)
+    subscriber = models.ForeignKey(Subscriber, on_delete=models.CASCADE, related_name='notifications', verbose_name='받은 사람')
+    posting = models.ForeignKey(JobPosting, on_delete=models.CASCADE, related_name='notifications', verbose_name='공고')
+    sent_at = models.DateTimeField(default=timezone.now, verbose_name='보낸 시각')
     # UniqueConstraint(subscriber, posting) 가 중복 발송을 DB 차원에서 막는다.
     # 배치가 동시에 두 번 돌아도 ignore_conflicts 로 조용히 넘어간다(notifications.py).
 
     class Meta:
         ordering = ['-sent_at']
+        verbose_name = '알림 이력'
+        verbose_name_plural = '알림 이력'
         constraints = [
             models.UniqueConstraint(fields=['subscriber', 'posting'], name='uniq_notification'),
         ]

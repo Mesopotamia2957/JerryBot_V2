@@ -80,61 +80,101 @@
 
 body { letter-spacing: -0.01em; }
 
-/* ── 상단 헤더 ─────────────────────────────────────────────── */
-#header {
-  padding: 14px 24px;
-  border-bottom: 1px solid var(--jerry-sep);
-  box-shadow: none;
+/* ── 배치: 자금관리·포털과 같게 ──────────────────────────────
+   가운데 1240px 안에 [서비스 메뉴] → [로그인 줄] → [큰 제목] → [화면 탭] → 내용.
+   Django 기본의 꽉 찬 흰 상단 막대와 왼쪽 앱 목록은 쓰지 않는다(base_site.html, admin.py). */
+#container {
+  box-sizing: border-box;   /* 포털과 같게 1240px 안에 여백 포함. 빼면 여백만큼 넘쳐 가로 스크롤이 생긴다 */
+  max-width: 1240px;
+  min-width: 0;
+  margin: 0 auto;
+  padding: 2rem 1rem;
+  height: auto;
 }
-#branding h1, #branding h1 a:link, #branding h1 a:visited,
-#site-name, #site-name a:link, #site-name a:visited {
-  color: var(--jerry-ink);
-  font-weight: 600;
-  font-size: 18px;
-  letter-spacing: -0.02em;
-  text-decoration: none;
-}
+@media (min-width: 640px) { #container { padding: 2rem 2rem; } }
+.main { min-height: 0; }
+/* #container 를 붙인 건 Django responsive.css(이 파일보다 나중에 실림)의 모바일 여백 규칙을 이기려고 */
+#container #content { padding: 0 0 40px; }
+
 /* 테마 토글은 dark_mode.css 와 theme.js 를 걷어내서 동작하지 않는다 */
 .theme-toggle { display: none !important; }
 
-/* 서비스 공통 메뉴. 다른 화면과 같은 알약 모양으로 */
-.jerry-nav {
-  display: inline-flex;
+/* 서비스 공통 메뉴(알약). 자금관리 상단 메뉴와 같은 크기 */
+.jerry-nav, .jerry-tabs {
+  display: flex;
   gap: 4px;
-  margin-left: 16px;
+  width: fit-content;
+  max-width: 100%;
   padding: 4px;
-  vertical-align: middle;
+  overflow-x: auto;
   background: #E3E3E8;
   border-radius: 999px;
-  max-width: 100%;
-  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
-.jerry-nav a {
+.jerry-nav { margin-bottom: 1rem; }
+.jerry-nav a, .jerry-tabs a,
+.jerry-nav a:link, .jerry-tabs a:link, .jerry-nav a:visited, .jerry-tabs a:visited {
   flex: 0 0 auto;
-  padding: 3px 12px;
+  padding: .3rem .8rem;
   border-radius: 999px;
-  font-size: 13px;
+  font-size: .9rem;
   font-weight: 500;
   color: var(--jerry-sub);
   text-decoration: none;
   white-space: nowrap;
-  opacity: 1;
 }
-.jerry-nav a.active {
+/* 화면 탭은 자금관리의 탭(현금흐름·재무요약…)처럼 조금 더 크게 */
+.jerry-tabs { margin: .75rem 0 1.25rem; }
+.jerry-tabs a, .jerry-tabs a:link, .jerry-tabs a:visited { padding: .4rem 1rem; }
+.jerry-nav a.active, .jerry-tabs a.active {
   background: var(--jerry-card);
   color: var(--jerry-ink);
   box-shadow: 0 1px 3px rgba(0, 0, 0, .12);
 }
-.jerry-nav a:hover { color: var(--jerry-ink); background: rgba(255, 255, 255, .6); }
-@media (max-width: 767px) { .jerry-nav { margin-left: 0; margin-top: 8px; } }
+.jerry-nav a:hover, .jerry-tabs a:hover { color: var(--jerry-ink); }
 
-/* ── 빵부스러기 ────────────────────────────────────────────── */
+.jerry-user { margin: -.5rem 0 1rem; color: var(--jerry-sub); font-size: 13px; }
+.jerry-title { margin: 0; font-size: 1.75rem; font-weight: 600; letter-spacing: -0.03em; line-height: 1.2; }
+@media (min-width: 640px) { .jerry-title { font-size: 2.25rem; } }
+.jerry-title a, .jerry-title a:link, .jerry-title a:visited { color: var(--jerry-ink); text-decoration: none; }
+
+/* 화면 안 제목(예: "네이버 변경"). 목록·첫 화면은 탭 이름과 같아서 숨긴다 */
+#content > h1 { font-size: 1.15rem; font-weight: 600; margin: 0 0 .75rem; color: var(--jerry-ink); }
+body.change-list #content > h1, body.dashboard #content > h1 { display: none; }
+#content > h2 { font-size: .95rem; color: var(--jerry-sub); }
+
+/* ── 빵부스러기: 목록·첫 화면에선 탭이 대신하고, 상세 화면에서만 작은 글자로 ── */
 div.breadcrumbs {
-  padding: 10px 24px;
-  border-bottom: none;
+  padding: 0 0 .5rem;
+  background: transparent;
+  border: none;
   font-size: 12px;
   color: var(--jerry-sub);
 }
+body.change-list div.breadcrumbs, body.dashboard div.breadcrumbs { display: none; }
+
+/* ── 첫 화면(한눈에) 카드. 포털 카드와 같은 모양 ─────────────────── */
+.jerry-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: .75rem;
+}
+a.jerry-card, a.jerry-card:link, a.jerry-card:visited {
+  display: block;
+  padding: 1rem 1.25rem;
+  border-radius: 18px;
+  background: var(--jerry-card);
+  color: var(--jerry-ink);
+  text-decoration: none;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 8px 24px rgba(0, 0, 0, .045);
+}
+a.jerry-card:active { transform: scale(.99); }
+a.jerry-card b { display: block; font-size: 1.05rem; margin-bottom: .2rem; }
+a.jerry-card .num { display: block; font-size: .9rem; font-weight: 500; }
+a.jerry-card .desc { display: block; margin-top: .15rem; color: var(--jerry-sub); font-size: .85rem; }
+a.jerry-card.alert .num { color: var(--jerry-red); }
+.jerry-more { margin-top: 1.25rem; color: var(--jerry-sub); font-size: 13px; }
+.dashboard #content { width: auto; margin-right: 0; }
 
 /* ── 카드(모듈) ────────────────────────────────────────────── */
 .module, .inline-group, .dashboard #content-related .module {
@@ -155,7 +195,6 @@ div.breadcrumbs {
   text-transform: none;
 }
 .module table th, .module table td { border-bottom: 1px solid var(--jerry-sep); }
-#content { padding: 20px 24px 40px; }
 
 /* ── 버튼 ──────────────────────────────────────────────────── */
 .button, input[type=submit], input[type=button], .submit-row input, a.button {
@@ -209,42 +248,23 @@ input:focus, textarea:focus, select:focus, .vTextField:focus {
 tr:hover > td, tr:hover > th { background: var(--jerry-fill); }
 .paginator { border-top: 1px solid var(--jerry-sep); background: var(--jerry-card); }
 
-/* ── 로그인 ────────────────────────────────────────────────── */
+/* ── 로그인(비상구 :8080 에서만 보인다. 평소엔 슬랙 로그인으로 자동 통과) ── */
 body.login #container {
+  max-width: 420px;
+  margin: 8vh auto 0;
+  padding: 1.5rem 1.5rem 1.25rem;
   border-radius: 18px;
   border: none;
+  background: var(--jerry-card);
   box-shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 12px 40px rgba(0, 0, 0, .08);
-  overflow: hidden;
 }
-body.login #header { border-bottom: 1px solid var(--jerry-sep); padding: 18px 24px; }
-body.login #content { padding: 20px 24px 24px; }
+body.login .jerry-title { font-size: 1.5rem; margin-bottom: 1rem; }
+body.login #content { padding: 0; }
 body.login .submit-row { box-shadow: none; padding: 0; background: transparent; }
 body.login .submit-row input[type=submit] { width: 100%; }
 
 /* ── 메시지 ────────────────────────────────────────────────── */
 ul.messagelist li { border-radius: 12px; font-size: 13px; }
-
-/* ── 좌측 모델 사이드바 ────────────────────────────────────── */
-#nav-sidebar {
-  background: var(--jerry-bg);
-  border-right: 1px solid var(--jerry-sep);
-}
-#nav-sidebar .module {
-  border-radius: 0;
-  box-shadow: none;
-  background: transparent;
-}
-#nav-sidebar .module th, #nav-sidebar .module td { border-bottom: none; }
-#nav-sidebar .current-model { background: var(--jerry-blue-tint); }
-#nav-sidebar .current-model a { color: var(--jerry-blue); font-weight: 600; }
-#nav-filter {
-  border: 1px solid var(--jerry-sep);
-  border-radius: 10px;
-  margin: 8px 12px;
-  width: calc(100% - 24px);
-  background: var(--jerry-card);
-}
-.toggle-nav-sidebar { border-right: 1px solid var(--jerry-sep); background: var(--jerry-bg); }
 
 /* ── 목록 테이블 ───────────────────────────────────────────── */
 #changelist .results {

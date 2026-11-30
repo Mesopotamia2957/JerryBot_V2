@@ -1,0 +1,24 @@
+{% extends "admin/index.html" %}
+{% load jerry_admin %}
+{% comment %} 첫 화면(한눈에). Django 기본의 "앱 > 모델 목록 + 최근 활동" 대신 포털처럼 카드로.
+   카드마다 지금 숫자 한 줄과 거기서 할 수 있는 일 한 줄. 숫자는 templatetags/jerry_admin.py 가 센다. {% endcomment %}
+
+{% block content %}
+{% crawler_cards app_list as cards %}
+<div class="jerry-cards">
+  {% for c in cards %}
+  <a class="jerry-card{% if c.alert %} alert{% endif %}" href="{{ c.url }}">
+    <b>{{ c.name }}</b>
+    <span class="num">{{ c.num }}</span>
+    <span class="desc">{{ c.desc }}</span>
+  </a>
+  {% endfor %}
+</div>
+{% for app in app_list %}{% if app.app_label != 'Crawling_App' %}
+<p class="jerry-more">{{ app.name }}:
+  {% for m in app.models %}<a href="{{ m.admin_url }}">{{ m.name }}</a>{% if not forloop.last %} · {% endif %}{% endfor %}
+</p>
+{% endif %}{% endfor %}
+{% endblock %}
+
+{% block sidebar %}{% endblock %}

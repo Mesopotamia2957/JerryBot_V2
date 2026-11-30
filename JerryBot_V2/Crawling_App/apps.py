@@ -12,3 +12,4 @@ class CrawlingAppConfig(AppConfig):
 
     default_auto_field = 'django.db.models.BigAutoField'
     name = 'Crawling_App'
+    verbose_name = '크롤러'   # 관리자 화면에 보이는 앱 이름. 테이블 이름(Crawling_App_*)과는 상관없다

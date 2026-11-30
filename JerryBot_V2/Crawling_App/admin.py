@@ -16,9 +16,22 @@ from django.utils.html import format_html
 from .models import Company, CrawlRequest, JobPosting, Keyword, Notification, Subscriber
 from .sites import get_spec
 
-admin.site.site_header = 'JerryBot 관리'
-admin.site.site_title = 'JerryBot 관리'
-admin.site.index_title = '채용공고 크롤러'
+admin.site.site_header = '크롤러 관리'
+admin.site.site_title = '크롤러 관리'
+admin.site.index_title = '한눈에'
+# 왼쪽 앱 목록(사이드바) 대신 다른 화면처럼 위쪽 알약 탭으로 이동한다(templates/admin/base_site.html).
+admin.site.enable_nav_sidebar = False
+
+
+class JerryModelAdmin(admin.ModelAdmin):
+    """목록 화면 제목을 Django 기본 "변경할 ○○ 선택" 대신 모델 이름(예: "기업")으로.
+
+    위쪽 탭과 같은 이름이라 지금 어느 화면인지 바로 보인다. 다른 동작은 ModelAdmin 그대로다.
+    """
+
+    def changelist_view(self, request, extra_context=None):
+        extra_context = {'title': self.model._meta.verbose_name_plural, **(extra_context or {})}
+        return super().changelist_view(request, extra_context)
 
 
 def spawn_crawl(codes, notify=True):
@@ -42,7 +55,7 @@ def spawn_crawl(codes, notify=True):
 
 
 @admin.register(Company)
-class CompanyAdmin(admin.ModelAdmin):
+class CompanyAdmin(JerryModelAdmin):
     """기업 목록과 크롤링 상태. 추가/수정은 막고 운영 동작(중지·즉시 크롤링)만 연다.
 
     기업 정의(URL·셀렉터)의 정본은 sites.py 코드다. 여기서 고치면 다음 sync_companies 때
@@ -135,7 +148,7 @@ class CompanyAdmin(admin.ModelAdmin):
 
 
 @admin.register(JobPosting)
-class JobPostingAdmin(admin.ModelAdmin):
+class JobPostingAdmin(JerryModelAdmin):
     """수집된 공고 열람용. 공고는 크롤링 결과라 손으로 만들지 않는다.
 
     유일한 예외가 '마감 처리' 액션 — 사이트에서는 내려갔는데 크롤러가 아직 못 잡은 공고를
@@ -181,7 +194,7 @@ class KeywordInline(admin.TabularInline):
 
 
 @admin.register(Subscriber)
-class SubscriberAdmin(admin.ModelAdmin):
+class SubscriberAdmin(JerryModelAdmin):
     """구독자와 그 사람의 키워드. 알림 on/off 를 목록에서 바로 바꿀 수 있다."""
 
     list_display = ['slack_user_id', 'display_name', 'keyword_summary', 'notify_enabled', 'created_at']
@@ -197,7 +210,7 @@ class SubscriberAdmin(admin.ModelAdmin):
 
 
 @admin.register(Keyword)
-class KeywordAdmin(admin.ModelAdmin):
+class KeywordAdmin(JerryModelAdmin):
     """키워드 전체 목록. '이 단어를 누가 등록했나'를 반대 방향으로 찾을 때 쓴다."""
 
     list_display = ['text', 'subscriber', 'created_at']
@@ -207,7 +220,7 @@ class KeywordAdmin(admin.ModelAdmin):
 
 
 @admin.register(Notification)
-class NotificationAdmin(admin.ModelAdmin):
+class NotificationAdmin(JerryModelAdmin):
     """발송 이력(읽기 전용). '이 공고를 이 사람에게 보냈나'를 확인하는 감사 기록이다.
 
     여기 행이 있으면 다시 보내지 않으므로, 지우면 같은 공고가 재발송된다.
@@ -236,7 +249,7 @@ def _notify_requester(crawl_request, message):
 
 
 @admin.register(CrawlRequest)
-class CrawlRequestAdmin(admin.ModelAdmin):
+class CrawlRequestAdmin(JerryModelAdmin):
     """크롤링 추가 요청 게시판. 사람은 /api/jobs/requests/ 로 올리고, 처리는 여기서 한다."""
 
     list_display = ['company_name', 'url_link', 'requester', 'status', 'created_at']

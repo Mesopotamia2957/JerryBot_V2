@@ -1,27 +1,59 @@
 {% extends "admin/base.html" %}
-{% load i18n static %}
-{# Django admin 을 다른 서비스 화면과 같은 결로 맞춘다. settings.TEMPLATES DIRS('templates/')가 이 파일을 먼저 찾는다. #}
+{% load i18n static jerry_admin %}
+{% comment %} Django admin 을 다른 서비스 화면(포털·자금관리·볼트)과 같은 결로 맞춘다. settings.TEMPLATES DIRS('templates/')가 이 파일을 먼저 찾는다.
+   배치는 자금관리와 같다: 가운데 1240px 안에 [서비스 메뉴 알약] → [로그인 줄] → [큰 제목] → [화면 탭 알약] → 내용.
+   Django 의 흰 상단 막대·왼쪽 앱 목록(enable_nav_sidebar=False, admin.py)은 쓰지 않는다. {% endcomment %}
 
-{% block title %}{% if subtitle %}{{ subtitle }} | {% endif %}{{ title }} | JerryBot 관리{% endblock %}
+{% block title %}{% if subtitle %}{{ subtitle }} | {% endif %}{{ title }} | 크롤러 관리{% endblock %}
 
-{% block branding %}
-<div id="site-name"><a href="{% url 'admin:index' %}">JerryBot 관리</a></div>
-{% endblock %}
-
-{# 다른 화면이 전부 라이트 하나뿐이라 admin 만 OS 설정을 따라 어두워지면 결이 깨진다.
-   이 블록을 비우면 dark_mode.css 와 theme.js 가 아예 안 실린다. #}
+{% comment %} 다른 화면이 전부 라이트 하나뿐이라 admin 만 OS 설정을 따라 어두워지면 결이 깨진다.
+   이 블록을 비우면 dark_mode.css 와 theme.js 가 아예 안 실린다. {% endcomment %}
 {% block dark-mode-vars %}{% endblock %}
 
-{% block nav-global %}
-<nav class="jerry-nav" aria-label="서비스 메뉴">
-  <a href="/">홈</a>
-  <a href="/money/">자금관리</a>
-  <a href="/vault/">볼트</a>
-  <a class="active" href="/admin/">크롤러</a>
-  <a href="/api/admin">데이터</a>
-</nav>
+{% block extrastyle %}{{ block.super }}
+{% comment %}?v= 는 CSS 를 바꿀 때마다 올린다. 브라우저가 옛 파일을 캐시에서 계속 쓰지 않게.{% endcomment %}
+<link rel="stylesheet" href="{% static 'admin-theme.css' %}?v=4">
 {% endblock %}
 
-{% block extrastyle %}{{ block.super }}
-<link rel="stylesheet" href="{% static 'admin-theme.css' %}">
+{% block header %}
+<header class="jerry-head">
+  <nav class="jerry-nav" aria-label="서비스 메뉴">
+    <a href="/">홈</a>
+    <a href="/money/">자금관리</a>
+    <a href="/vault/">볼트</a>
+    <a class="active" href="/admin/">크롤러</a>
+    <a href="/api/admin">데이터</a>
+  </nav>
+  {% if has_permission %}
+  <p class="jerry-user">{% firstof user.get_short_name user.get_username %} 로그인 중 · <a href="/login" id="jerry-logout">로그아웃</a></p>
+  {% comment %}로그아웃은 포털과 같게 사이트(슬랙) 로그인을 끊고 /login 으로 보낸다. Django 세션도 같이 끊는다 —
+     비상구(:8080, 비밀번호 로그인)에서는 Django 세션이 유일한 로그인이라서.{% endcomment %}
+  <form id="logout-form" method="post" action="{% url 'admin:logout' %}" hidden>{% csrf_token %}</form>
+  {% endif %}
+  {% url 'admin:index' as index_url %}
+  <h1 class="jerry-title"><a href="{{ index_url }}">크롤러 관리</a></h1>
+  {% if has_permission %}
+  {% crawler_models available_apps as cmodels %}
+  <nav class="jerry-tabs" aria-label="크롤러 화면">
+    <a href="{{ index_url }}"{% if request.path == index_url %} class="active"{% endif %}>한눈에</a>
+    {% for m in cmodels %}<a href="{{ m.admin_url }}"{% if m.admin_url and m.admin_url in request.path %} class="active"{% endif %}>{{ m.name }}</a>{% endfor %}
+  </nav>
+  {% endif %}
+</header>
+{% endblock %}
+
+{% block footer %}{{ block.super }}
+<script>
+  (function () {
+    var lo = document.getElementById('jerry-logout');
+    if (!lo) return;
+    lo.addEventListener('click', async function (e) {
+      e.preventDefault();
+      try { await fetch('/api/auth/logout', { method: 'POST' }); } catch (err) {}
+      var f = document.getElementById('logout-form');
+      try { await fetch(f.action, { method: 'POST', body: new FormData(f), credentials: 'same-origin' }); } catch (err) {}
+      location.href = '/login?loggedout=1';
+    });
+  })();
+</script>
 {% endblock %}
