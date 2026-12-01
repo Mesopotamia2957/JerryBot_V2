@@ -9,10 +9,13 @@ cron 예시 (매일 오전 9시, 오후 6시):
 """
 
 from django.core.management.base import BaseCommand
+from django.db import connection
 
 from Crawling_App import notifications, services
 from Crawling_App.models import Company
 from Crawling_App.sites import ENABLED_SITES, get_spec
+
+CRAWL_LOCK_ID = 7310001  # pg advisory lock 번호. 이 명령 전용(아무 숫자나 겹치지만 않으면 된다)
 
 
 class Command(BaseCommand):
@@ -34,6 +37,25 @@ class Command(BaseCommand):
                             help='알림을 보내지 않고 현재 공고를 전송 완료로만 기록한다(최초 1회).')
 
     def handle(self, *args, **options):
+        """같은 크롤링이 두 개 겹쳐 돌지 않게 잠금을 잡고 _run 을 부른다.
+
+        cron(crawler-cron 컨테이너)과 관리 화면의 "즉시 크롤링"(crawler-api 컨테이너)은 서로 다른 컨테이너라
+        파일 잠금으로는 못 막는다. 둘 다 같은 Postgres 를 보므로 DB 의 advisory lock 을 쓴다.
+        겹치면 같은 공고 알림 DM 이 두 번 나갈 수 있다(분석 B-7).
+        """
+        if connection.vendor != 'postgresql':
+            return self._run(*args, **options)  # 로컬 SQLite 개발 환경
+        with connection.cursor() as cur:
+            cur.execute('SELECT pg_try_advisory_lock(%s)', [CRAWL_LOCK_ID])
+            if not cur.fetchone()[0]:
+                self.stderr.write(self.style.WARNING('다른 크롤링이 아직 돌고 있어 이번 실행은 건너뜁니다.'))
+                return
+            try:
+                return self._run(*args, **options)
+            finally:
+                cur.execute('SELECT pg_advisory_unlock(%s)', [CRAWL_LOCK_ID])
+
+    def _run(self, *args, **options):
         """대상 기업을 정하고 하나씩 크롤링한 뒤 결과를 줄 단위로 출력한다.
 
         --seed-notifications 는 최초 도입용이다. 그냥 켜면 기존 공고 수백 건이 한꺼번에

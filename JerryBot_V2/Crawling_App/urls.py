@@ -7,7 +7,7 @@
 맨 아래 <str:code>/ 가 남은 경로를 전부 삼키므로 새 경로는 반드시 그 위에 추가할 것.
 """
 
-from django.urls import path
+from django.urls import path, re_path
 
 from . import views
 
@@ -16,9 +16,11 @@ urlpatterns = [
     path('company_list/', views.company_list, name='company-list-legacy'),
     path('postings/', views.posting_list, name='posting-list'),
 
-    path('subscribers/<str:slack_user_id>/', views.subscriber_detail, name='subscriber-detail'),
-    path('subscribers/<str:slack_user_id>/keywords/', views.subscriber_keywords, name='subscriber-keywords'),
-    path('subscribers/<str:slack_user_id>/matches/', views.subscriber_matches, name='subscriber-matches'),
+    # 슬랙 사용자 ID 모양(U·W 로 시작하는 대문자·숫자)만 받는다. 이 주소들은 처음 보는 ID 면 구독자를 만들므로,
+    # 아무 글자나 받으면 쓰레기 행이 생긴다(분석 S-6).
+    re_path(r'^subscribers/(?P<slack_user_id>[UW][A-Z0-9]{1,30})/$', views.subscriber_detail, name='subscriber-detail'),
+    re_path(r'^subscribers/(?P<slack_user_id>[UW][A-Z0-9]{1,30})/keywords/$', views.subscriber_keywords, name='subscriber-keywords'),
+    re_path(r'^subscribers/(?P<slack_user_id>[UW][A-Z0-9]{1,30})/matches/$', views.subscriber_matches, name='subscriber-matches'),
 
     # 웹 사용자용(슬랙 세션 쿠키 로그인). /api/jobs/... 로 Caddy 가 crawler-api 에 바로 붙인다.
     # 기업명 catch-all(<str:code>/)보다 반드시 먼저 와야 한다 — 안 그러면 "jobs" 를

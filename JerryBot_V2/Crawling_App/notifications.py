@@ -29,6 +29,20 @@ def pending_postings(subscriber):
             .order_by('company__name', '-first_seen_at'))
 
 
+def esc(text):
+    """슬랙 mrkdwn 에 남이 쓴 글(외부 사이트 공고 제목 등)을 넣기 전에 & < > 를 바꾼다.
+
+    안 바꾸면 제목에 든 `<!channel>` 이 채널 전체 호출이 되고, `<https://가짜|진짜처럼>` 이 링크가 된다.
+    슬랙 문서가 권하는 이스케이프가 이 세 글자다.
+    """
+    return str(text).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+
+
+def esc_url(url):
+    """<url|글자> 의 url 칸. | 와 > 가 문법을 깨므로 퍼센트 인코딩한다."""
+    return str(url).replace('|', '%7C').replace('>', '%3E').replace('<', '%3C')
+
+
 def format_postings(postings, header):
     """슬랙 mrkdwn 으로 공고 목록을 만든다. 제목 자체가 공고 링크가 된다."""
     lines = [header]
@@ -36,9 +50,9 @@ def format_postings(postings, header):
     for posting in postings:
         if posting.company_id != current_company:
             current_company = posting.company_id
-            lines.append(f'\n*🏢 {posting.company.name}*')
-        meta = f' _({posting.meta_label} {posting.meta})_' if posting.meta else ''
-        lines.append(f'• <{posting.url}|{posting.title}>{meta}')
+            lines.append(f'\n*🏢 {esc(posting.company.name)}*')
+        meta = f' _({esc(posting.meta_label)} {esc(posting.meta)})_' if posting.meta else ''
+        lines.append(f'• <{esc_url(posting.url)}|{esc(posting.title)}>{meta}')
     return '\n'.join(lines)
 
 

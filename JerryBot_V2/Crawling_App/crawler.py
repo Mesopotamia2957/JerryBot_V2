@@ -262,9 +262,12 @@ def crawl(spec):
 
     같은 공고가 여러 번 잡히면 링크(없으면 제목) 기준으로 한 번만 남긴다.
     """
-    driver = build_driver(headless=spec.headless)
+    driver = None
     collected = {}
     try:
+        # 크롬이 안 뜨는 것도(메모리 부족 등) 이 기업 하나의 실패로 다룬다. try 밖에 두면
+        # 예외가 배치 전체를 멈춰 뒤 기업들과 슬랙 알림까지 건너뛴다.
+        driver = build_driver(headless=spec.headless)
         driver.get(spec.url)
         if spec.initial_wait:
             time.sleep(spec.initial_wait)
@@ -300,7 +303,8 @@ def crawl(spec):
     except WebDriverException as exc:
         raise CrawlError(f'{spec.name} 크롤링 실패: {exc}') from exc
     finally:
-        driver.quit()
+        if driver is not None:
+            driver.quit()
 
     return _drop_shared_links(list(collected.values()), spec)
 

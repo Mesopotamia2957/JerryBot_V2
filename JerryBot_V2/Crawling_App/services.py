@@ -5,6 +5,8 @@
 
 import logging
 
+from django.core.exceptions import ValidationError
+from django.core.validators import URLValidator
 from django.db import transaction
 from django.utils import timezone
 
@@ -30,12 +32,28 @@ def sync_companies():
     Company.objects.exclude(code__in=[spec.code for spec in SITES]).update(is_active=False)
 
 
+def _fit(field, value):
+    """모델 칸 길이에 맞게 자른다. 외부 사이트 제목이 500자를 넘으면 DB 오류로 그 기업 저장 전체가 날아간다."""
+    return (value or '')[:JobPosting._meta.get_field(field).max_length]
+
+
+# 열려 있던 공고가 이 비율 아래로 줄면 "덜 읽힌 것" 으로 의심한다(페이지 로딩 실패 등).
+SUSPICIOUS_DROP = 0.4
+SUSPICIOUS_MIN_OPEN = 5
+SUSPICIOUS_MARK = '[의심] '
+
+
 @transaction.atomic
 def store_postings(company, rows):
-    """크롤링 결과를 저장하고 (신규 공고, 마감 처리된 수) 를 돌려준다."""
+    """크롤링 결과를 저장하고 (신규 공고, 마감 처리된 수, 마감 보류 사유) 를 돌려준다.
+
+    이번에 안 보인 공고는 마감 처리한다. 단 열려 있던 것의 40% 도 안 보이면 사이트가 덜 읽힌 것일 수 있어
+    한 번은 마감을 미룬다(보류 사유를 돌려준다). 다음 실행에서도 똑같이 적으면 진짜로 줄어든 것으로 보고 마감한다.
+    """
     now = timezone.now()
     new_postings = []
     seen = []
+    open_before = JobPosting.objects.filter(company=company, is_open=True).count()
 
     for row in rows:
         fingerprint = JobPosting.make_fingerprint(row['url'], row['title'], row.get('has_link', True))
@@ -44,10 +62,10 @@ def store_postings(company, rows):
             company=company,
             fingerprint=fingerprint,
             defaults={
-                'title': row['title'],
-                'url': row['url'],
-                'meta': row.get('meta', ''),
-                'meta_label': row.get('meta_label', ''),
+                'title': _fit('title', row['title']),
+                'url': _fit('url', row['url']),
+                'meta': _fit('meta', row.get('meta', '')),
+                'meta_label': _fit('meta_label', row.get('meta_label', '')),
                 'is_open': True,
                 'last_seen_at': now,
                 'closed_at': None,
@@ -57,13 +75,20 @@ def store_postings(company, rows):
             new_postings.append(posting)
 
     closed = 0
+    held = ''
     if seen:
-        closed = (JobPosting.objects
-                  .filter(company=company, is_open=True)
-                  .exclude(fingerprint__in=seen)
-                  .update(is_open=False, closed_at=now))
+        found = len(set(seen))
+        suspicious = open_before >= SUSPICIOUS_MIN_OPEN and found < open_before * SUSPICIOUS_DROP
+        if suspicious and not (company.last_crawl_error or '').startswith(SUSPICIOUS_MARK):
+            held = f'{SUSPICIOUS_MARK}열린 공고 {open_before}건 중 {found}건만 보여 마감 처리를 한 번 미룸'
+            logger.warning('[%s] %s', company.code, held)
+        else:
+            closed = (JobPosting.objects
+                      .filter(company=company, is_open=True)
+                      .exclude(fingerprint__in=seen)
+                      .update(is_open=False, closed_at=now))
 
-    return new_postings, closed
+    return new_postings, closed, held
 
 
 def crawl_company(code):
@@ -79,16 +104,17 @@ def crawl_company(code):
 
     try:
         rows = crawl(spec)
-    except CrawlError as exc:
+        new_postings, closed, held = store_postings(company, rows)
+    except Exception as exc:  # noqa: BLE001 — 어떤 예외든 이 기업 하나의 실패로 끝내고 다음 기업으로 간다
         logger.exception('[%s] 크롤링 실패', spec.code)
         Company.objects.filter(pk=company.pk).update(
             last_crawled_at=timezone.now(), last_crawl_ok=False, last_crawl_error=str(exc)[:2000],
         )
         return {'company': company, 'ok': False, 'error': str(exc), 'total': 0, 'new': [], 'closed': 0}
 
-    new_postings, closed = store_postings(company, rows)
+    # held(마감 보류)는 성공으로 치되 사유를 남긴다. 다음 실행이 이 표시를 보고 "두 번째" 인지 안다.
     Company.objects.filter(pk=company.pk).update(
-        last_crawled_at=timezone.now(), last_crawl_ok=True, last_crawl_error='',
+        last_crawled_at=timezone.now(), last_crawl_ok=True, last_crawl_error=held,
     )
     return {
         'company': company,
@@ -195,14 +221,30 @@ def remove_keywords(subscriber, texts):
 # 크롤링 추가 요청 게시판
 # ---------------------------------------------------------------------------
 
+_HTTP_URL = URLValidator(schemes=['http', 'https'])
+
+
 def create_crawl_request(subscriber, company_name, url, note=''):
-    """새 크롤링 요청을 만든다. url 은 모델에서 이미 필수라 여기서는 공백만 확인한다."""
+    """새 크롤링 요청을 만든다.
+
+    url 은 http(s) 주소만 받는다. objects.create() 는 모델의 URLField 검사를 돌리지 않으므로
+    여기서 직접 검사한다 — 안 하면 'javascript:...' 가 저장되고, 관리자가 목록에서 누르는 순간
+    관리자 권한으로 스크립트가 돈다.
+    """
     company_name = (company_name or '').strip()
     url = (url or '').strip()
     if not company_name:
         raise ValueError('company_name 이 비어 있습니다')
     if not url:
         raise ValueError('url 이 비어 있습니다')
+    if len(url) > CrawlRequest._meta.get_field('url').max_length:
+        raise ValueError('url 이 너무 깁니다')
+    try:
+        _HTTP_URL(url)
+    except ValidationError:
+        raise ValueError('url 은 http:// 또는 https:// 로 시작하는 주소여야 합니다') from None
+    if len(company_name) > CrawlRequest._meta.get_field('company_name').max_length:
+        raise ValueError('company_name 이 너무 깁니다')
     return CrawlRequest.objects.create(
         requester=subscriber, company_name=company_name, url=url, note=(note or '').strip(),
     )

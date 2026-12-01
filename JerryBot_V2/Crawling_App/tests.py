@@ -12,7 +12,7 @@ from django.test import TestCase, override_settings
 
 from . import notifications, services
 from .crawler import _drop_shared_links, _link_from_attrs, _usable_link
-from .models import Company, JobPosting, Notification
+from .models import Company, CrawlRequest, JobPosting, Notification, Subscriber
 from .sites import SITES, get_spec
 
 
@@ -118,7 +118,7 @@ class DropSharedLinksTests(TestCase):
         company = Company.objects.create(code='samsung', name='삼성전자', career_url=self.spec.url)
         rows = _drop_shared_links(
             [row('공고 A', 'https://ex.com/#none'), row('공고 B', 'https://ex.com/#none')], self.spec)
-        new, _ = services.store_postings(company, rows)
+        new, _, _ = services.store_postings(company, rows)
         self.assertEqual(len(new), 2)
 
 
@@ -153,7 +153,7 @@ class StorePostingsTests(TestCase):
             code='naver', name='네이버', career_url='https://recruit.navercorp.com/rcrt/list.do')
 
     def test_first_crawl_creates_all(self):
-        new, closed = services.store_postings(self.company, [
+        new, closed, _ = services.store_postings(self.company, [
             row('백엔드 개발자', 'https://ex.com/1'),
             row('iOS 개발자', 'https://ex.com/2'),
         ])
@@ -163,7 +163,7 @@ class StorePostingsTests(TestCase):
     def test_same_crawl_twice_creates_nothing(self):
         rows = [row('백엔드 개발자', 'https://ex.com/1')]
         services.store_postings(self.company, rows)
-        new, _ = services.store_postings(self.company, rows)
+        new, _, _ = services.store_postings(self.company, rows)
         self.assertEqual(new, [])
         self.assertEqual(JobPosting.objects.count(), 1)
 
@@ -172,7 +172,7 @@ class StorePostingsTests(TestCase):
             row('백엔드 개발자', 'https://ex.com/1'),
             row('iOS 개발자', 'https://ex.com/2'),
         ])
-        new, closed = services.store_postings(self.company, [row('백엔드 개발자', 'https://ex.com/1')])
+        new, closed, _ = services.store_postings(self.company, [row('백엔드 개발자', 'https://ex.com/1')])
 
         self.assertEqual(len(new), 0)
         self.assertEqual(closed, 1)
@@ -192,7 +192,7 @@ class StorePostingsTests(TestCase):
     def test_postings_without_links_are_not_merged(self):
         """네이버에서 10건이 1건으로 합쳐졌던 버그의 회귀 테스트."""
         home = self.company.career_url
-        new, _ = services.store_postings(self.company, [
+        new, _, _ = services.store_postings(self.company, [
             row('백엔드 개발자', home, has_link=False),
             row('iOS 개발자', home, has_link=False),
             row('데이터 엔지니어', home, has_link=False),
@@ -203,7 +203,7 @@ class StorePostingsTests(TestCase):
     def test_empty_crawl_does_not_close_everything(self):
         """크롤링이 빈 결과를 주면(셀렉터 깨짐 등) 기존 공고를 마감시키지 않는다."""
         services.store_postings(self.company, [row('백엔드 개발자', 'https://ex.com/1')])
-        new, closed = services.store_postings(self.company, [])
+        new, closed, _ = services.store_postings(self.company, [])
 
         self.assertEqual(closed, 0)
         self.assertTrue(JobPosting.objects.get(title='백엔드 개발자').is_open)
@@ -569,7 +569,7 @@ class AdminOpsTests(TestCase):
         services.sync_companies()
         naver = Company.objects.get(code='naver')
         Company.objects.filter(code='kakao').update(last_crawl_ok=False, last_crawl_error='셀렉터 불일치')
-        new_posts, _ = services.store_postings(naver, [row('백엔드 개발자', 'https://ex.com/1')])
+        new_posts, _, _ = services.store_postings(naver, [row('백엔드 개발자', 'https://ex.com/1')])
         sub, _ = services.get_or_create_subscriber('U1', display_name='재열')
         services.add_keywords(sub, ['백엔드'])
         Notification.objects.create(subscriber=sub, posting=new_posts[0])
@@ -665,3 +665,72 @@ class TrustedAdminHeaderTests(TestCase):
         response = self.client.get('/admin/', **self.JERRY)
         self.assertEqual(response.status_code, 302)
         self.assertIsNone(self.logged_in_as())
+
+
+class CrawlRequestUrlTests(TestCase):
+    """크롤링 요청의 url 은 http(s) 만 받는다(S-3). 관리자 화면에서 눌리는 링크가 되기 때문."""
+
+    def setUp(self):
+        self.sub = Subscriber.objects.create(slack_user_id='U_REQ')
+
+    def test_javascript_url_is_rejected(self):
+        for bad in ('javascript:alert(1)', 'JavaScript:alert(1)', 'data:text/html,x', 'ftp://x.com/a', 'x' * 10):
+            with self.assertRaises(ValueError, msg=bad):
+                services.create_crawl_request(self.sub, '회사', bad)
+        self.assertEqual(CrawlRequest.objects.count(), 0)
+
+    def test_http_url_is_accepted(self):
+        req = services.create_crawl_request(self.sub, '회사', ' https://careers.example.com/jobs ')
+        self.assertEqual(req.url, 'https://careers.example.com/jobs')
+
+    def test_too_long_url_is_400_not_500(self):
+        with self.assertRaises(ValueError):
+            services.create_crawl_request(self.sub, '회사', 'https://x.com/' + 'a' * 1000)
+
+
+class CrawlRobustnessTests(TestCase):
+    """한 기업의 이상(긴 제목, 덜 읽힌 페이지, 크롬 기동 실패)이 배치 전체·공고 상태를 망치지 않는다(B-6)."""
+
+    def setUp(self):
+        self.company = Company.objects.create(code='naver', name='네이버', career_url='https://ex.com/')
+
+    def test_very_long_title_is_truncated_not_crashing(self):
+        new, _, _ = services.store_postings(self.company, [row('가' * 900, 'https://ex.com/1')])
+        self.assertEqual(len(new[0].title), 500)
+
+    def test_sudden_mass_drop_holds_closing_once(self):
+        services.store_postings(self.company, [row(f'공고 {i}', f'https://ex.com/{i}') for i in range(10)])
+        _, closed, held = services.store_postings(self.company, [row('공고 0', 'https://ex.com/0')])
+        self.assertEqual(closed, 0)
+        self.assertTrue(held.startswith(services.SUSPICIOUS_MARK))
+        self.assertEqual(JobPosting.objects.filter(company=self.company, is_open=True).count(), 10)
+        # 다음 실행에서도 똑같이 적으면 진짜로 줄어든 것 → 마감
+        self.company.last_crawl_error = held
+        _, closed, held = services.store_postings(self.company, [row('공고 0', 'https://ex.com/0')])
+        self.assertEqual((closed, held), (9, ''))
+
+    def test_chrome_start_failure_is_one_company_failure(self):
+        from selenium.common.exceptions import SessionNotCreatedException
+        with patch('Crawling_App.crawler.build_driver', side_effect=SessionNotCreatedException('no chrome')):
+            result = services.crawl_company('naver')
+        self.assertFalse(result['ok'])
+        self.assertFalse(Company.objects.get(code='naver').last_crawl_ok)
+
+    def test_unexpected_store_error_is_one_company_failure(self):
+        with patch.object(services, 'crawl', return_value=[row('a', 'https://ex.com/a')]), \
+             patch.object(services, 'store_postings', side_effect=RuntimeError('db')):
+            result = services.crawl_company('naver')
+        self.assertFalse(result['ok'])
+
+
+class AdminFlagSourceTests(TestCase):
+    """서버에서는 관리자 여부를 쿠키가 아니라 Caddy 가 넣은 X-User-Admin(DB 값)으로 본다(S-7)."""
+
+    def test_header_wins_over_cookie_on_server(self):
+        from django.test import RequestFactory
+        from . import webauth
+        rf = RequestFactory()
+        with override_settings(TRUST_PROXY_ADMIN_HEADER=True), \
+             patch.object(webauth, '_unsign', return_value={'admin': True, 'sub': 'U1'}):
+            self.assertFalse(webauth.current_is_admin(rf.get('/api/jobs/me/')))
+            self.assertTrue(webauth.current_is_admin(rf.get('/api/jobs/me/', HTTP_X_USER_ADMIN='true')))

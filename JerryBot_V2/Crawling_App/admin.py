@@ -7,6 +7,7 @@
 import os
 import subprocess
 import sys
+import threading
 
 from django.conf import settings
 from django.contrib import admin, messages
@@ -88,8 +89,12 @@ def spawn_crawl(codes, notify=True):
         out = open('/proc/1/fd/1', 'ab')
     except OSError:
         out = subprocess.DEVNULL
-    return subprocess.Popen(cmd, cwd=settings.BASE_DIR, stdout=out, stderr=subprocess.STDOUT,
+    proc = subprocess.Popen(cmd, cwd=settings.BASE_DIR, stdout=out, stderr=subprocess.STDOUT,
                             start_new_session=True)
+    # 끝난 자식 프로세스를 거둬 줄 사람이 필요하다. 안 거두면 웹 서버가 살아 있는 동안
+    # <defunct>(좀비)로 계속 남는다. 기다리는 일만 하는 스레드를 하나 붙인다.
+    threading.Thread(target=proc.wait, daemon=True).start()
+    return proc
 
 
 @admin.register(Company)
@@ -463,6 +468,9 @@ class CrawlRequestAdmin(JerryModelAdmin):
     @admin.display(description='원본')
     def url_link(self, obj):
         """요청자가 낸 채용 페이지를 새 탭으로. 이걸 보고 sites.py 에 SiteSpec 을 만든다."""
+        # 검사가 들어가기 전에 저장된 요청도 있을 수 있다. http(s) 가 아니면 링크로 만들지 않는다.
+        if not str(obj.url).lower().startswith(('http://', 'https://')):
+            return format_html('<span class="jerry-muted" title="http(s) 주소가 아님">{}</span>', obj.url)
         return format_html('<a class="jerry-ext" href="{}" target="_blank" rel="noopener">채용 페이지 ↗</a>', obj.url)
 
     @admin.action(description='진행 중으로 변경')

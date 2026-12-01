@@ -59,6 +59,14 @@ def current_slack_user_id(request) -> str | None:
 
 
 def current_is_admin(request) -> bool:
-    """자금관리 쪽 관리자(jerry) 여부. 요청 게시판 전체 조회 등에 쓴다."""
+    """자금관리 쪽 관리자(jerry) 여부. 요청 게시판 전체 조회 등에 쓴다.
+
+    서버에서는 Caddy forward_auth 가 넣은 X-User-Admin(finance-api 가 요청마다 DB 에서 읽은 값)을 본다.
+    쿠키 안의 admin 은 로그인한 순간의 값이라 30일 동안 그대로다 — 관리자를 해제해도 쿠키가 살아 있는 동안
+    관리자로 남는다(분석 S-7). 헤더는 브라우저가 보내도 Caddy 가 먼저 지우므로 위조할 수 없다.
+    로컬 개발(TRUST_PROXY_ADMIN_HEADER 꺼짐)에는 Caddy 가 없으므로 예전처럼 쿠키를 본다.
+    """
+    if getattr(settings, "TRUST_PROXY_ADMIN_HEADER", False):
+        return request.META.get("HTTP_X_USER_ADMIN", "") == "true"
     data = _unsign(request.COOKIES.get(SESSION_COOKIE, ""))
     return bool(data and data.get("admin"))
