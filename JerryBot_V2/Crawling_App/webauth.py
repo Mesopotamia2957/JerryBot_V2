@@ -3,7 +3,7 @@
 이 앱은 별도 로그인을 만들지 않는다. finance-api 의 /api/auth/login 으로 슬랙 로그인을
 한 번 하면, 같은 도메인(jerrybbak.duckdns.org)에 깔리는 쿠키 하나로 이 앱도 "누구인지" 안다.
 두 서비스가 SESSION_SECRET 이라는 같은 비밀을 공유하고, 같은 HMAC 서명 방식을 쓰기 때문이다.
-(finance-api 쪽 원본: vps-infra/finance/api/app.py 의 sign()/unsign())
+(finance-api 쪽 원본: vps-infra/finance/api/core/security.py 의 sign()/unsign(). 2026-12-01 app.py 에서 옮김)
 
 크롤러의 Subscriber.slack_user_id 와 자금관리의 user_mst.slack_user_id 는 같은 값이다 —
 슬랙 사용자 ID 가 두 서비스를 잇는 공통 키다. 그래서 세션 쿠키에는 finance 내부의 uid
