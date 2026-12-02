@@ -324,3 +324,67 @@ def _drop_shared_links(rows, spec):
             row['url'] = spec.url
             row['has_link'] = False
     return rows
+
+
+DETAIL_LOAD_TIMEOUT = 20
+DETAIL_RENDER_PAUSE = 1.5
+MAX_JD_CHARS = 6000
+MAX_DETAIL_FETCH_PER_RUN = 30
+
+
+def _clean_jd_text(raw):
+    """상세 페이지에서 뽑은 본문의 불필요한 공백·빈 줄을 정리하고 길이를 제한한다."""
+    lines = []
+    for line in (raw or '').splitlines():
+        cleaned = re.sub(r'\s+', ' ', line).strip()
+        if cleaned:
+            lines.append(cleaned)
+    text = '\n'.join(lines)
+    if len(text) > MAX_JD_CHARS:
+        text = text[:MAX_JD_CHARS].rstrip()
+    return text
+
+
+def fetch_posting_details(postings, save=True):
+    """1차 키워드에 걸린 공고 중 상세 링크가 있고 아직 본문이 없는 것만 열어 jd_text 를 채운다.
+
+    전체 공고 수백 건을 매번 열면 느리고 부하가 크므로, 알림 후보로 추려진 소수 공고만
+    크롬 세션 하나로 순회한다. 개별 상세 페이지가 시간 초과·오류가 나도 건너뛰고 계속 진행한다.
+    """
+    from .models import JobPosting
+
+    targets = [
+        p for p in postings
+        if not (p.jd_text or '').strip() and _usable_link(p.url, p.company.career_url)
+    ][:MAX_DETAIL_FETCH_PER_RUN]
+    if not targets:
+        return 0
+
+    driver = None
+    fetched = 0
+    try:
+        driver = build_driver(headless=True)
+        driver.set_page_load_timeout(DETAIL_LOAD_TIMEOUT)
+        for posting in targets:
+            try:
+                driver.get(posting.url)
+                time.sleep(DETAIL_RENDER_PAUSE)
+                raw = driver.execute_script(
+                    "const el = document.querySelector('main, article, [role=\"main\"]') || document.body;"
+                    "return el ? (el.innerText || '') : '';"
+                )
+                text = _clean_jd_text(raw)
+                if text:
+                    posting.jd_text = text
+                    if save and posting.pk:
+                        JobPosting.objects.filter(pk=posting.pk).update(jd_text=text)
+                    fetched += 1
+            except (TimeoutException, WebDriverException) as exc:
+                logger.warning('[%s] 상세 본문 수집 건너뜀 (%s): %s', posting.company.code, posting.url, exc)
+    except WebDriverException as exc:
+        logger.warning('상세 본문용 크롬 기동 실패, 제목·메타만으로 진행합니다: %s', exc)
+    finally:
+        if driver is not None:
+            driver.quit()
+
+    return fetched

@@ -9,6 +9,7 @@ import logging
 from django.conf import settings
 from django.db import IntegrityError, transaction
 
+from . import crawler, llm_client
 from .models import JobPosting, Notification, Subscriber
 
 logger = logging.getLogger(__name__)
@@ -17,7 +18,7 @@ MAX_ITEMS_PER_MESSAGE = 20
 
 
 def pending_postings(subscriber):
-    """이 구독자의 키워드에 맞으면서 아직 안 보낸 공개 공고."""
+    """이 구독자의 키워드에 맞으면서 아직 처리(발송·제외)하지 않은 공개 공고."""
     keywords = subscriber.keyword_list()
     if not keywords:
         return JobPosting.objects.none()
@@ -53,6 +54,16 @@ def format_postings(postings, header):
             lines.append(f'\n*🏢 {esc(posting.company.name)}*')
         meta = f' _({esc(posting.meta_label)} {esc(posting.meta)})_' if posting.meta else ''
         lines.append(f'• <{esc_url(posting.url)}|{esc(posting.title)}>{meta}')
+
+        sub_parts = []
+        if posting.llm_summary:
+            sub_parts.append(esc(posting.llm_summary))
+        if posting.llm_stack:
+            clean_stack = posting.llm_stack.replace('`', '').strip()
+            if clean_stack:
+                sub_parts.append(f'`{esc(clean_stack)}`')
+        if sub_parts:
+            lines.append(f'  └ {" · ".join(sub_parts)}')
     return '\n'.join(lines)
 
 
@@ -77,16 +88,106 @@ def _client():
     return WebClient(token=token, ssl=ssl.create_default_context(cafile=certifi.where()))
 
 
-def _mark_sent(subscriber, postings):
-    """전송 완료 기록. 동시에 두 번 돌아도 UniqueConstraint 로 중복이 막힌다."""
+def _fit_field(model_cls, field_name, value):
+    max_len = model_cls._meta.get_field(field_name).max_length
+    return (value or '')[:max_len]
+
+
+def _record_notifications(subscriber, items):
+    """처리 완료 기록([(posting, decision, reason), ...]). 동시에 두 번 돌아도 UniqueConstraint 로 중복이 막힌다."""
+    if not items:
+        return
     try:
         with transaction.atomic():
             Notification.objects.bulk_create(
-                [Notification(subscriber=subscriber, posting=posting) for posting in postings],
+                [
+                    Notification(
+                        subscriber=subscriber,
+                        posting=posting,
+                        decision=decision,
+                        reason=_fit_field(Notification, 'reason', reason),
+                    )
+                    for posting, decision, reason in items
+                ],
                 ignore_conflicts=True,
             )
     except IntegrityError:
         logger.warning('알림 기록 저장 중 충돌이 발생했습니다 (subscriber=%s).', subscriber.slack_user_id)
+
+
+def _mark_sent(subscriber, postings):
+    """전송 완료 기록(하위 호환 헬퍼)."""
+    _record_notifications(subscriber, [(p, 'sent', '') for p in postings])
+
+
+def _save_posting_llm_fields(posting, summary, tech_stack):
+    summary_fit = _fit_field(JobPosting, 'llm_summary', summary)
+    stack_fit = _fit_field(JobPosting, 'llm_stack', tech_stack)
+    updates = {}
+    if summary_fit and posting.llm_summary != summary_fit:
+        posting.llm_summary = summary_fit
+        updates['llm_summary'] = summary_fit
+    if stack_fit and posting.llm_stack != stack_fit:
+        posting.llm_stack = stack_fit
+        updates['llm_stack'] = stack_fit
+    if updates and posting.pk:
+        JobPosting.objects.filter(pk=posting.pk).update(**updates)
+
+
+def _filter_postings_with_llm(subscriber, postings, dry_run=False):
+    """2차 LLM 맥락 판정을 수행해 실제 발송할 [(posting, reason), ...] 목록을 돌려준다.
+
+    - 게이트웨이가 설정되지 않았거나 구독자가 필터를 껐으면 1차 키워드 매칭 결과를 그대로 통과시킨다.
+    - 게이트웨이 장애·일일 한도 초과 시에는 알림이 누락되지 않도록 1차 매칭 결과를 폴백 발송한다.
+    """
+    if not (subscriber.llm_filter_enabled and llm_client.is_configured()):
+        return [(p, '') for p in postings]
+
+    crawler.fetch_posting_details(postings, save=not dry_run)
+
+    keywords = subscriber.keyword_list()
+    filter_prompt = subscriber.filter_prompt or ''
+    to_send = []
+    filtered = []
+    circuit_open = False
+
+    for posting in postings:
+        if circuit_open:
+            to_send.append((posting, 'LLM 미판정(게이트웨이 중단 폴백)'))
+            continue
+
+        try:
+            verdict = llm_client.evaluate_posting(posting, keywords, filter_prompt=filter_prompt)
+        except llm_client.LlmGatewayError as exc:
+            logger.warning(
+                'LLM 판정 실패, 1차 키워드 매칭으로 발송합니다 (subscriber=%s, posting=%s): %s',
+                subscriber.slack_user_id, posting.pk, exc,
+            )
+            if exc.error_code in ('quota_exceeded', 'socket_error'):
+                circuit_open = True
+            to_send.append((posting, f'LLM 미판정(폴백): {exc}'))
+            continue
+
+        if not dry_run:
+            _save_posting_llm_fields(posting, verdict['summary'], verdict['tech_stack'])
+        else:
+            if verdict['summary']:
+                posting.llm_summary = _fit_field(JobPosting, 'llm_summary', verdict['summary'])
+            if verdict['tech_stack']:
+                posting.llm_stack = _fit_field(JobPosting, 'llm_stack', verdict['tech_stack'])
+
+        if verdict['match']:
+            to_send.append((posting, verdict['reason']))
+        else:
+            if dry_run:
+                logger.info('[dry-run][LLM 제외] %s | %s — %s', subscriber.slack_user_id, posting, verdict['reason'])
+            else:
+                logger.info('[LLM 제외] %s | %s — %s', subscriber.slack_user_id, posting, verdict['reason'])
+                filtered.append((posting, 'filtered', verdict['reason']))
+
+    if filtered and not dry_run:
+        _record_notifications(subscriber, filtered)
+    return to_send
 
 
 def notify_subscriber(subscriber, client=None, dry_run=False, seed=False):
@@ -100,21 +201,27 @@ def notify_subscriber(subscriber, client=None, dry_run=False, seed=False):
         return 0
 
     if seed:
-        _mark_sent(subscriber, postings)
+        _record_notifications(subscriber, [(p, 'sent', '초기 시드') for p in postings])
+        return 0
+
+    approved = _filter_postings_with_llm(subscriber, postings, dry_run=dry_run)
+    if not approved:
         return 0
 
     channel = subscriber.slack_channel_id or subscriber.slack_user_id
-    client = client or _client()
+    if not dry_run:
+        client = client or _client()
 
     sent = 0
-    for start in range(0, len(postings), MAX_ITEMS_PER_MESSAGE):
-        chunk = postings[start:start + MAX_ITEMS_PER_MESSAGE]
-        header = f'🔔 등록하신 키워드에 맞는 새 공고 {len(chunk)}건이 올라왔어요.'
-        text = format_postings(chunk, header)
+    for start in range(0, len(approved), MAX_ITEMS_PER_MESSAGE):
+        chunk = approved[start:start + MAX_ITEMS_PER_MESSAGE]
+        chunk_postings = [p for p, _ in chunk]
+        header = f'🔔 등록하신 키워드에 맞는 새 공고 {len(chunk_postings)}건이 올라왔어요.'
+        text = format_postings(chunk_postings, header)
 
         if dry_run:
             logger.info('[dry-run] %s 에게 보낼 내용:\n%s', subscriber.slack_user_id, text)
-            sent += len(chunk)
+            sent += len(chunk_postings)
             continue
 
         try:
@@ -123,8 +230,8 @@ def notify_subscriber(subscriber, client=None, dry_run=False, seed=False):
             # 한 사람 전송이 실패해도 나머지 구독자 처리는 계속한다.
             logger.exception('슬랙 전송 실패 (subscriber=%s)', subscriber.slack_user_id)
             return sent
-        _mark_sent(subscriber, chunk)
-        sent += len(chunk)
+        _record_notifications(subscriber, [(p, 'sent', reason) for p, reason in chunk])
+        sent += len(chunk_postings)
 
     return sent
 

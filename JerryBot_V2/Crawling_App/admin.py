@@ -231,10 +231,11 @@ class JobPostingAdmin(JerryModelAdmin):
     list_display = ['posting_info', 'company', 'status_badge', 'seen_info', 'detail_link']
     list_display_links = None
     list_filter = ['is_open', 'company']
-    search_fields = ['title', 'meta']
+    search_fields = ['title', 'meta', 'llm_summary', 'llm_stack']
     date_hierarchy = 'first_seen_at'
     ordering = ['-first_seen_at']
-    readonly_fields = ['company', 'title', 'url', 'meta', 'meta_label', 'fingerprint',
+    readonly_fields = ['company', 'title', 'url', 'meta', 'meta_label',
+                       'llm_summary', 'llm_stack', 'jd_text', 'fingerprint',
                        'first_seen_at', 'last_seen_at', 'closed_at']
     actions = ['mark_closed']
 
@@ -253,14 +254,19 @@ class JobPostingAdmin(JerryModelAdmin):
 
     @admin.display(description='공고', ordering='title')
     def posting_info(self, obj):
-        """제목 자체를 원문 링크로 두고, 부가정보가 있을 때만 아래 작은 줄로 붙인다."""
+        """제목 자체를 원문 링크로 두고, 부가정보·LLM 요약이 있을 때만 아래 작은 줄로 붙인다."""
         title_html = format_html(
             '<a class="jerry-row-title" href="{}" target="_blank" rel="noopener">{} ↗</a>',
             obj.url, obj.title,
         )
+        sublines = []
         if obj.meta:
-            meta_text = f'{obj.meta_label} · {obj.meta}' if obj.meta_label else obj.meta
-            return format_html('{}<div class="jerry-subline">{}</div>', title_html, meta_text)
+            sublines.append(f'{obj.meta_label} · {obj.meta}' if obj.meta_label else obj.meta)
+        if obj.llm_summary:
+            summary_line = f'{obj.llm_summary} ({obj.llm_stack})' if obj.llm_stack else obj.llm_summary
+            sublines.append(summary_line)
+        if sublines:
+            return format_html('{}<div class="jerry-subline">{}</div>', title_html, ' — '.join(sublines))
         return title_html
 
     @admin.display(description='상태', ordering='is_open')
@@ -302,10 +308,10 @@ class KeywordInline(admin.TabularInline):
 class SubscriberAdmin(JerryModelAdmin):
     """구독자와 그 사람의 키워드. 알림 on/off 를 액션이나 상세 화면에서 바꿀 수 있다."""
 
-    list_display = ['subscriber_info', 'notify_badge', 'keyword_chips', 'created_col']
+    list_display = ['subscriber_info', 'notify_badge', 'llm_badge', 'keyword_chips', 'created_col']
     list_display_links = None
-    list_filter = ['notify_enabled']
-    search_fields = ['slack_user_id', 'display_name']
+    list_filter = ['notify_enabled', 'llm_filter_enabled']
+    search_fields = ['slack_user_id', 'display_name', 'filter_prompt']
     inlines = [KeywordInline]
     actions = ['enable_notify', 'disable_notify']
 
@@ -325,6 +331,10 @@ class SubscriberAdmin(JerryModelAdmin):
     @admin.display(description='DM 알림', ordering='notify_enabled')
     def notify_badge(self, obj):
         return _pill('켜짐', 'ok') if obj.notify_enabled else _pill('꺼짐', 'muted')
+
+    @admin.display(description='LLM 필터', ordering='llm_filter_enabled')
+    def llm_badge(self, obj):
+        return _pill('켜짐', 'ok') if obj.llm_filter_enabled else _pill('꺼짐', 'muted')
 
     @admin.display(description='등록 키워드')
     def keyword_chips(self, obj):
@@ -375,17 +385,17 @@ class KeywordAdmin(JerryModelAdmin):
 
 @admin.register(Notification)
 class NotificationAdmin(JerryModelAdmin):
-    """발송 이력(읽기 전용). '이 공고를 이 사람에게 보냈나'를 확인하는 감사 기록이다.
+    """발송·LLM 제외 이력(읽기 전용). '이 공고를 왜 보냈거나 걸렀나'를 확인하는 감사 기록이다.
 
-    여기 행이 있으면 다시 보내지 않으므로, 지우면 같은 공고가 재발송된다.
+    여기 행이 있으면 다시 보내거나 재판정하지 않으므로, 지우면 다음 배치 때 다시 대상이 된다.
     """
 
-    list_display = ['posting_info', 'subscriber', 'sent_col']
+    list_display = ['posting_info', 'decision_badge', 'subscriber', 'sent_col']
     list_display_links = None
-    list_filter = ['subscriber']
+    list_filter = ['decision', 'subscriber']
     date_hierarchy = 'sent_at'
     ordering = ['-sent_at']
-    readonly_fields = ['subscriber', 'posting', 'sent_at']
+    readonly_fields = ['subscriber', 'posting', 'decision', 'reason', 'sent_at']
     actions = None
 
     def has_add_permission(self, request):
@@ -398,13 +408,22 @@ class NotificationAdmin(JerryModelAdmin):
     @admin.display(description='공고', ordering='posting__title')
     def posting_info(self, obj):
         detail = reverse('admin:Crawling_App_notification_change', args=[obj.pk])
-        return format_html(
+        head = format_html(
             '<a class="jerry-row-title" href="{}" target="_blank" rel="noopener">{} ↗</a> '
             '<span class="jerry-code">{}</span> · <a class="jerry-ext" href="{}">기록</a>',
             obj.posting.url, obj.posting.title, obj.posting.company.name, detail,
         )
+        if obj.reason:
+            return format_html('{}<div class="jerry-subline">{}</div>', head, obj.reason)
+        return head
 
-    @admin.display(description='보낸 시각', ordering='sent_at')
+    @admin.display(description='판정', ordering='decision')
+    def decision_badge(self, obj):
+        if obj.decision == 'filtered':
+            return _pill('LLM 제외', 'warn')
+        return _pill('발송', 'ok')
+
+    @admin.display(description='처리 시각', ordering='sent_at')
     def sent_col(self, obj):
         return _fmt_dt(obj.sent_at)
 

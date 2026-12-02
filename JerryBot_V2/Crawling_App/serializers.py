@@ -34,7 +34,8 @@ class JobPostingSerializer(serializers.ModelSerializer):
     class Meta:
         model = JobPosting
         fields = ['id', 'company', 'company_code', 'title', 'url',
-                  'meta', 'meta_label', 'first_seen_at', 'is_open']
+                  'meta', 'meta_label', 'llm_summary', 'llm_stack',
+                  'first_seen_at', 'is_open']
 
 
 class SubscriberSerializer(serializers.ModelSerializer):
@@ -44,7 +45,8 @@ class SubscriberSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Subscriber
-        fields = ['slack_user_id', 'display_name', 'notify_enabled', 'keywords']
+        fields = ['slack_user_id', 'display_name', 'notify_enabled',
+                  'llm_filter_enabled', 'filter_prompt', 'keywords']
 
     def get_keywords(self, obj):
         """키워드를 ['백엔드', '서버'] 같은 문자열 배열로 펴서 준다."""

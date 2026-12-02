@@ -28,6 +28,8 @@ urlpatterns = [
     path('jobs/me/', views.web_me, name='web-me'),
     path('jobs/keywords/', views.web_keywords, name='web-keywords'),
     path('jobs/notify/', views.web_notify_toggle, name='web-notify-toggle'),
+    path('jobs/llm-filter/', views.web_llm_filter, name='web-llm-filter'),
+    path('jobs/decisions/', views.web_decisions, name='web-decisions'),
     path('jobs/postings/', views.web_postings, name='web-postings'),
     path('jobs/requests/', views.web_crawl_requests, name='web-crawl-requests'),
 

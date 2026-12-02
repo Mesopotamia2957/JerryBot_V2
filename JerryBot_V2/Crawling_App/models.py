@@ -90,11 +90,15 @@ class JobPosting(models.Model):
     # 사이트마다 다른 부가 정보(직군·경력·마감일 등). 키워드 매칭은 title 과 이 값을 같이 본다.
     meta = models.CharField(max_length=255, blank=True, default='', verbose_name='부가 정보')
     meta_label = models.CharField(max_length=20, blank=True, default='', verbose_name='부가 정보 종류')  # meta 가 무엇인지 ('경력', '직군')
+    # 1차 키워드에 걸린 공고만 상세 페이지를 열어 본문을 채우고, 호스트 LLM 게이트웨이가 1줄 요약·스택을 뽑는다.
+    jd_text = models.TextField(blank=True, default='', verbose_name='상세 본문')
+    llm_summary = models.CharField(max_length=300, blank=True, default='', verbose_name='LLM 요약')
+    llm_stack = models.CharField(max_length=200, blank=True, default='', verbose_name='기술 스택')
 
     # 같은 공고를 다시 수집했을 때 중복 저장을 막는 키
     fingerprint = models.CharField(max_length=64, db_index=True)
 
-    # 마감돼도 행을 지우지 않고 닫기만 한다. 언제 올라와 언제 사라졌는지를 남기기 위해서다.
+    # 마감돼도 행을 지우지 않고 닫기만 한다. 언제 올라와 언제 닫혔는지를 남기기 위해서다.
     is_open = models.BooleanField(default=True, verbose_name='진행 중')
     first_seen_at = models.DateTimeField(default=timezone.now, verbose_name='처음 본 시각')  # 처음 수집한 시각 = 공고 피드의 '날짜'
     last_seen_at = models.DateTimeField(default=timezone.now, verbose_name='마지막으로 본 시각')  # 마지막으로 목록에서 본 시각
@@ -138,6 +142,10 @@ class Subscriber(models.Model):
     slack_channel_id = models.CharField(max_length=50, blank=True, default='', verbose_name='알림 대화방 ID')
     display_name = models.CharField(max_length=100, blank=True, default='', verbose_name='이름')
     notify_enabled = models.BooleanField(default=True, verbose_name='알림 받기')  # 끄면 키워드는 남기고 발송만 멈춘다
+    # 1차 키워드로 넓게 건진 공고를 2차로 LLM 이 맥락 판정해 거를지 여부와 개인별 희망·제외 조건.
+    llm_filter_enabled = models.BooleanField(default=True, verbose_name='LLM 맥락 필터')
+    filter_prompt = models.TextField(blank=True, default='', verbose_name='희망·제외 조건',
+                                     help_text='예: Java/Spring 또는 Python 백엔드 경력직. 인턴·물리 서버 관리 제외')
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='등록 시각')
 
     class Meta:
@@ -214,12 +222,19 @@ class CrawlRequest(models.Model):
 
 
 class Notification(models.Model):
-    """이미 보낸 공고를 기록해 같은 공고를 두 번 알리지 않도록 한다."""
+    """이미 처리한 공고(발송 또는 LLM 제외)를 기록해 같은 공고를 두 번 알리거나 재판정하지 않도록 한다."""
+
+    DECISION_CHOICES = [
+        ('sent', '발송'),
+        ('filtered', 'LLM 제외'),
+    ]
 
     subscriber = models.ForeignKey(Subscriber, on_delete=models.CASCADE, related_name='notifications', verbose_name='받은 사람')
     posting = models.ForeignKey(JobPosting, on_delete=models.CASCADE, related_name='notifications', verbose_name='공고')
-    sent_at = models.DateTimeField(default=timezone.now, verbose_name='보낸 시각')
-    # UniqueConstraint(subscriber, posting) 가 중복 발송을 DB 차원에서 막는다.
+    decision = models.CharField(max_length=20, choices=DECISION_CHOICES, default='sent', verbose_name='판정 결과')
+    reason = models.CharField(max_length=300, blank=True, default='', verbose_name='판정 사유')
+    sent_at = models.DateTimeField(default=timezone.now, verbose_name='처리 시각')
+    # UniqueConstraint(subscriber, posting) 가 중복 발송·중복 판정을 DB 차원에서 막는다.
     # 배치가 동시에 두 번 돌아도 ignore_conflicts 로 조용히 넘어간다(notifications.py).
 
     class Meta:
@@ -231,4 +246,4 @@ class Notification(models.Model):
         ]
 
     def __str__(self):
-        return f'{self.subscriber} <- {self.posting_id}'
+        return f'[{self.get_decision_display()}] {self.subscriber} <- {self.posting_id}'

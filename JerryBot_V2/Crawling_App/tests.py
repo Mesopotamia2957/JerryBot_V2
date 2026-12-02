@@ -734,3 +734,204 @@ class AdminFlagSourceTests(TestCase):
              patch.object(webauth, '_unsign', return_value={'admin': True, 'sub': 'U1'}):
             self.assertFalse(webauth.current_is_admin(rf.get('/api/jobs/me/')))
             self.assertTrue(webauth.current_is_admin(rf.get('/api/jobs/me/', HTTP_X_USER_ADMIN='true')))
+
+
+class LlmFilteringTests(TestCase):
+    """2차 호스트 LLM 게이트웨이(Unix 소켓) 판정·요약 및 DB 기록 검증."""
+
+    def setUp(self):
+        self.company = Company.objects.create(code='naver', name='네이버', career_url='https://ex.com/list')
+        services.store_postings(self.company, [
+            row('백엔드 서버 개발자', 'https://ex.com/jobs/1', meta='경력'),
+            row('IDC Server 장비 점검 기사', 'https://ex.com/jobs/2', meta='경력'),
+        ])
+        self.subscriber, _ = services.get_or_create_subscriber('U1', channel_id='D1')
+        self.subscriber.filter_prompt = '소프트웨어 백엔드 개발만, 물리 장비 관리 제외'
+        self.subscriber.save(update_fields=['filter_prompt'])
+        services.add_keywords(self.subscriber, ['백엔드', 'server'])
+
+    def test_unix_socket_pass_and_reject_updates_db_and_formats_dm(self):
+        import json
+        import os
+        import socket
+        import tempfile
+        import threading
+
+        received_payloads = []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = os.path.join(tmp, 'llm.sock')
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(sock_path)
+            srv.listen(4)
+
+            def serve():
+                for _ in range(2):
+                    conn, _ = srv.accept()
+                    with conn:
+                        line = conn.makefile('r', encoding='utf-8').readline()
+                        req = json.loads(line)
+                        received_payloads.append(req)
+                        if 'IDC' in req['title']:
+                            resp = {
+                                'ok': True,
+                                'match': False,
+                                'summary': 'IDC 물리 랙 장비 점검',
+                                'tech_stack': '',
+                                'reason': '소프트웨어 개발이 아닌 물리 장비 관리 직무',
+                                'model': 'claude/sonnet',
+                            }
+                        else:
+                            resp = {
+                                'ok': True,
+                                'match': True,
+                                'summary': '대규모 백엔드 API 서버 설계 및 개발',
+                                'tech_stack': 'Kotlin, Spring Boot',
+                                'reason': '백엔드 경력 조건 일치',
+                                'model': 'claude/sonnet',
+                            }
+                        conn.sendall(json.dumps(resp, ensure_ascii=False).encode('utf-8') + b'\n')
+                srv.close()
+
+            t = threading.Thread(target=serve, daemon=True)
+            t.start()
+
+            client = _FakeSlack()
+            with override_settings(LLM_GATEWAY_SOCKET=sock_path), \
+                 patch('Crawling_App.crawler.fetch_posting_details', return_value=2):
+                sent = notifications.notify_subscriber(self.subscriber, client=client)
+            t.join(timeout=3)
+
+        self.assertEqual(sent, 1)
+        self.assertEqual(len(received_payloads), 2)
+        self.assertTrue(all(p['kind'] == 'job_filter' for p in received_payloads))
+        self.assertEqual(len(client.messages), 1)
+        dm_text = client.messages[0]['text']
+        self.assertIn('백엔드 서버 개발자', dm_text)
+        self.assertNotIn('IDC Server 장비 점검 기사', dm_text)
+        self.assertIn('대규모 백엔드 API 서버 설계 및 개발', dm_text)
+        self.assertIn('`Kotlin, Spring Boot`', dm_text)
+
+        # DB 에 통과 1건(sent)과 제외 1건(filtered)이 모두 기록되어 다음 실행 때 재판정되지 않는다
+        self.assertEqual(Notification.objects.filter(decision='sent').count(), 1)
+        self.assertEqual(Notification.objects.filter(decision='filtered').count(), 1)
+        self.assertEqual(notifications.pending_postings(self.subscriber).count(), 0)
+
+        passed_posting = JobPosting.objects.get(title='백엔드 서버 개발자')
+        self.assertEqual(passed_posting.llm_summary, '대규모 백엔드 API 서버 설계 및 개발')
+        self.assertEqual(passed_posting.llm_stack, 'Kotlin, Spring Boot')
+
+    def test_all_filtered_sends_no_slack_message(self):
+        client = _FakeSlack()
+        verdict = {'match': False, 'summary': '영업 직무', 'tech_stack': '', 'reason': '비개발 직군', 'model': 'claude/sonnet'}
+        with override_settings(LLM_GATEWAY_SOCKET='/tmp/fake.sock'), \
+             patch('Crawling_App.crawler.fetch_posting_details', return_value=0), \
+             patch('Crawling_App.llm_client.evaluate_posting', return_value=verdict):
+            sent = notifications.notify_subscriber(self.subscriber, client=client)
+
+        self.assertEqual(sent, 0)
+        self.assertEqual(client.messages, [])
+        self.assertEqual(Notification.objects.filter(decision='filtered').count(), 2)
+        self.assertEqual(notifications.pending_postings(self.subscriber).count(), 0)
+
+    def test_gateway_failure_falls_back_to_first_stage_matches(self):
+        from .llm_client import LlmGatewayError
+
+        client = _FakeSlack()
+        err = LlmGatewayError('일일 한도 초과', error_code='quota_exceeded')
+        with override_settings(LLM_GATEWAY_SOCKET='/tmp/fake.sock'), \
+             patch('Crawling_App.crawler.fetch_posting_details', return_value=0), \
+             patch('Crawling_App.llm_client.evaluate_posting', side_effect=err) as eval_mock:
+            sent = notifications.notify_subscriber(self.subscriber, client=client)
+
+        # 첫 건에서 quota_exceeded 를 만나면 회로가 열려 나머지는 소켓 재호출 없이 1차 매칭으로 발송된다
+        self.assertEqual(sent, 2)
+        self.assertEqual(eval_mock.call_count, 1)
+        self.assertEqual(Notification.objects.filter(decision='sent').count(), 2)
+
+    def test_subscriber_can_disable_llm_filter(self):
+        self.subscriber.llm_filter_enabled = False
+        self.subscriber.save(update_fields=['llm_filter_enabled'])
+        client = _FakeSlack()
+        with override_settings(LLM_GATEWAY_SOCKET='/tmp/fake.sock'), \
+             patch('Crawling_App.llm_client.evaluate_posting') as eval_mock:
+            sent = notifications.notify_subscriber(self.subscriber, client=client)
+
+        self.assertEqual(sent, 2)
+        eval_mock.assert_not_called()
+
+
+class DetailFetchTests(TestCase):
+    """상세 페이지 본문 수집은 진짜 상세 링크가 있고 아직 본문이 비어 있는 공고에만 동작한다."""
+
+    def test_skips_list_url_and_already_fetched_postings(self):
+        from . import crawler
+
+        company = Company.objects.create(code='samsung', name='삼성전자', career_url='https://ex.com/list')
+        p_modal, p_detail, p_cached = services.store_postings(company, [
+            row('모달형 공고', 'https://ex.com/list', has_link=False),
+            row('상세링크 공고', 'https://ex.com/view/10', has_link=True),
+            row('이미 본문 있는 공고', 'https://ex.com/view/20', has_link=True),
+        ])[0]
+        p_cached.jd_text = '기존 본문'
+        p_cached.save(update_fields=['jd_text'])
+
+        class _FakeDriver:
+            def __init__(self):
+                self.visited = []
+
+            def set_page_load_timeout(self, _):
+                pass
+
+            def get(self, url):
+                self.visited.append(url)
+
+            def execute_script(self, _):
+                return '  담당 업무\n\n\nSpring Boot 기반 백엔드 개발  '
+
+            def quit(self):
+                pass
+
+        fake_drv = _FakeDriver()
+        with patch('Crawling_App.crawler.build_driver', return_value=fake_drv), \
+             patch('Crawling_App.crawler.DETAIL_RENDER_PAUSE', 0):
+            fetched = crawler.fetch_posting_details([p_modal, p_detail, p_cached])
+
+        self.assertEqual(fetched, 1)
+        self.assertEqual(fake_drv.visited, ['https://ex.com/view/10'])
+        p_detail.refresh_from_db()
+        self.assertEqual(p_detail.jd_text, '담당 업무\nSpring Boot 기반 백엔드 개발')
+
+
+class WebLlmApiTests(TestCase):
+    """웹 화면용 LLM 필터 설정(/api/jobs/llm-filter/) 및 판정 내역(/api/jobs/decisions/) 검증."""
+
+    def setUp(self):
+        self.company = Company.objects.create(code='naver', name='네이버', career_url='https://ex.com')
+        self.posting = services.store_postings(self.company, [row('백엔드 개발자', 'https://ex.com/1')])[0][0]
+        self.sub, _ = services.get_or_create_subscriber('U1')
+
+    def test_update_llm_filter_and_read_decisions(self):
+        with patch('Crawling_App.webauth.current_slack_user_id', return_value='U1'), \
+             override_settings(LLM_GATEWAY_SOCKET='/run-llm/llm.sock'):
+            res = self.client.post(
+                '/api/jobs/llm-filter/',
+                {'enabled': True, 'filterPrompt': '백엔드 경력 3년 이상, 인턴 제외'},
+                content_type='application/json',
+            )
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.json()['filterPrompt'], '백엔드 경력 3년 이상, 인턴 제외')
+
+            me = self.client.get('/api/jobs/me/').json()
+            self.assertTrue(me['llmFilterEnabled'])
+            self.assertTrue(me['llmGatewayConfigured'])
+            self.assertEqual(me['filterPrompt'], '백엔드 경력 3년 이상, 인턴 제외')
+
+            Notification.objects.create(
+                subscriber=self.sub, posting=self.posting,
+                decision='filtered', reason='신입 전형 공고로 제외',
+            )
+            decisions = self.client.get('/api/jobs/decisions/?decision=filtered').json()
+            self.assertEqual(len(decisions['items']), 1)
+            self.assertEqual(decisions['items'][0]['reason'], '신입 전형 공고로 제외')
+            self.assertEqual(decisions['items'][0]['decisionLabel'], 'LLM 제외')

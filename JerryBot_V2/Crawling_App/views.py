@@ -14,7 +14,7 @@ from rest_framework import status
 from rest_framework.decorators import api_view, authentication_classes
 from rest_framework.response import Response
 
-from . import services, webauth
+from . import llm_client, services, webauth
 from .models import Company, CrawlRequest, JobPosting, Keyword, Notification, Subscriber
 from .serializers import CompanySerializer, JobPostingSerializer, SubscriberSerializer
 from .sites import SITES, get_spec
@@ -196,7 +196,11 @@ def portal_status(request):
                  .annotate(open_count=Count('postings', filter=Q(postings__is_open=True)))
                  .order_by('name'))
     subscribers = Subscriber.objects.prefetch_related('keywords').order_by('slack_user_id')
-    last_notification = Notification.objects.order_by('-sent_at').values_list('sent_at', flat=True).first()
+    last_notification = (Notification.objects
+                         .filter(decision='sent')
+                         .order_by('-sent_at')
+                         .values_list('sent_at', flat=True)
+                         .first())
     return JsonResponse({
         'companies': [{
             'code': c.code, 'name': c.name, 'url': c.career_url,
@@ -207,13 +211,15 @@ def portal_status(request):
         } for c in companies],
         'subscribers': [{
             'slack_user_id': s.slack_user_id, 'display_name': s.display_name,
-            'notify_enabled': s.notify_enabled, 'keywords': s.keyword_list(),
+            'notify_enabled': s.notify_enabled, 'llm_filter_enabled': s.llm_filter_enabled,
+            'keywords': s.keyword_list(),
         } for s in subscribers],
         'totals': {
             'open_postings': JobPosting.objects.filter(is_open=True).count(),
             'all_postings': JobPosting.objects.count(),
             'keywords': Keyword.objects.count(),
-            'notifications': Notification.objects.count(),
+            'notifications': Notification.objects.filter(decision='sent').count(),
+            'filtered_notifications': Notification.objects.filter(decision='filtered').count(),
         },
         'last_notification_at': last_notification,
     })
@@ -272,6 +278,9 @@ def web_me(request, subscriber):
         "slackUserId": subscriber.slack_user_id,
         "displayName": subscriber.display_name,
         "notifyEnabled": subscriber.notify_enabled,
+        "llmFilterEnabled": subscriber.llm_filter_enabled,
+        "filterPrompt": subscriber.filter_prompt,
+        "llmGatewayConfigured": llm_client.is_configured(),
         "keywords": subscriber.keyword_list(),
         "isAdmin": webauth.current_is_admin(request),
     })
@@ -308,6 +317,61 @@ def web_notify_toggle(request, subscriber):
     subscriber.notify_enabled = enabled
     subscriber.save(update_fields=["notify_enabled"])
     return Response({"notifyEnabled": subscriber.notify_enabled})
+
+
+@api_view(["POST"])
+@authentication_classes([])
+@require_web_login
+def web_llm_filter(request, subscriber):
+    """2차 LLM 맥락 필터 on/off 및 개인별 희망·제외 조건 저장. 본문: {"enabled": true, "filterPrompt": "..."}"""
+    updated = []
+    if "enabled" in request.data:
+        subscriber.llm_filter_enabled = bool(request.data.get("enabled"))
+        updated.append("llm_filter_enabled")
+    if "filterPrompt" in request.data:
+        prompt = str(request.data.get("filterPrompt") or "").strip()
+        if len(prompt) > 1000:
+            return Response({"detail": "희망·제외 조건은 1000자 이내로 입력해 주세요."}, status=status.HTTP_400_BAD_REQUEST)
+        subscriber.filter_prompt = prompt
+        updated.append("filter_prompt")
+    if updated:
+        subscriber.save(update_fields=updated)
+    return Response({
+        "llmFilterEnabled": subscriber.llm_filter_enabled,
+        "filterPrompt": subscriber.filter_prompt,
+    })
+
+
+@api_view(["GET"])
+@authentication_classes([])
+@require_web_login
+def web_decisions(request, subscriber):
+    """내 최근 공고 판정·발송 이력(발송/LLM 제외 사유 확인용). ?decision=filtered | sent"""
+    qs = (Notification.objects
+          .filter(subscriber=subscriber)
+          .select_related("posting__company")
+          .order_by("-sent_at"))
+    decision = request.query_params.get("decision")
+    if decision in ("sent", "filtered"):
+        qs = qs.filter(decision=decision)
+    rows = qs[:40]
+    return Response({
+        "items": [{
+            "id": n.id,
+            "decision": n.decision,
+            "decisionLabel": n.get_decision_display(),
+            "reason": n.reason,
+            "sentAt": n.sent_at.isoformat(),
+            "postingId": n.posting_id,
+            "title": n.posting.title,
+            "url": n.posting.url,
+            "company": n.posting.company.name,
+            "meta": n.posting.meta,
+            "metaLabel": n.posting.meta_label,
+            "llmSummary": n.posting.llm_summary,
+            "llmStack": n.posting.llm_stack,
+        } for n in rows],
+    })
 
 
 @api_view(["GET"])

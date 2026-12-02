@@ -165,6 +165,10 @@ TRUST_PROXY_ADMIN_HEADER = config('TRUST_PROXY_ADMIN_HEADER', default=False, cas
 CHROME_BIN = config('CHROME_BIN', default='')
 CHROMEDRIVER = config('CHROMEDRIVER', default='')
 
+# 호스트 공용 LLM 게이트웨이(llm-gatewayd) Unix 소켓 경로.
+# 비워두면 1차 키워드 매칭만으로 동작하고, 지정하면 상세 JD 수집 + 2차 LLM 맥락 판정·요약이 켜진다.
+LLM_GATEWAY_SOCKET = config('LLM_GATEWAY_SOCKET', default='')
+
 REST_FRAMEWORK = {
     'DEFAULT_RENDERER_CLASSES': [
         'rest_framework.renderers.JSONRenderer',
