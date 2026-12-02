@@ -3,10 +3,12 @@
 기업이 늘어도 여기 코드는 바뀌지 않는다. sites.py 에 SiteSpec 만 추가하면 된다.
 """
 
+import ipaddress
 import logging
 import re
+import socket
 import time
-from urllib.parse import urldefrag, urljoin
+from urllib.parse import urldefrag, urljoin, urlsplit
 
 from django.conf import settings
 from selenium import webdriver
@@ -17,7 +19,7 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
-from .sites import PREPARE_HOOKS
+from .sites import PREPARE_HOOKS, get_spec
 
 logger = logging.getLogger(__name__)
 
@@ -345,18 +347,97 @@ def _clean_jd_text(raw):
     return text
 
 
+# ---------------------------------------------------------------------------
+# 상세 페이지 주소 검사
+#
+# 목록 페이지는 우리가 sites.py 에 적은 주소지만, 상세 링크는 남의 페이지에서 뽑은 값이다.
+# 크롤러 컨테이너는 finance-api·postgres 와 같은 내부망에 있으므로, 목록 페이지가 변조돼
+# http://finance-api:8000/… 이나 http://169.254.169.254/(클라우드 메타데이터) 를 가리키면
+# 크롬이 그 주소를 열고 내용이 본문(jd_text)·LLM 요약으로 흘러갈 수 있다.
+# 그래서 ① 그 회사 채용 페이지 호스트(+ sites.py 의 detail_hosts)만, ② 기본 포트만,
+# ③ 공인 IP 로만 풀리는 주소만 연다. 리다이렉트로 다른 곳에 도착하면 본문을 버린다.
+# ---------------------------------------------------------------------------
+
+def _host_of(url):
+    try:
+        return (urlsplit(url).hostname or '').lower().rstrip('.')
+    except ValueError:
+        return ''
+
+
+def _allowed_detail_hosts(company):
+    """상세 페이지를 열어도 되는 호스트: 채용 페이지 호스트 + 사이트 정의의 목록 주소·detail_hosts."""
+    hosts = {_host_of(company.career_url)}
+    spec = get_spec(company.code)
+    if spec is not None:
+        hosts.add(_host_of(spec.url))
+        hosts.update(h.lower().rstrip('.') for h in spec.detail_hosts)
+    hosts.discard('')
+    return hosts
+
+
+def _resolves_to_public_ip(host):
+    """호스트가 공인 IP 로만 풀리는지. 하나라도 사설·루프백·링크로컬(메타데이터)이면 거절한다.
+
+    크롬이 실제로 열 때 DNS 를 다시 풀기 때문에 완벽하진 않다(DNS 리바인딩). 호스트 허용 목록이 1차 방어이고 이건 2차다.
+    """
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return False
+    addrs = {info[4][0].split('%')[0] for info in infos}
+    if not addrs:
+        return False
+    try:
+        return all(ipaddress.ip_address(a).is_global for a in addrs)
+    except ValueError:
+        return False
+
+
+def _safe_detail_url(url, allowed_hosts):
+    """상세 페이지로 열어도 되는 주소인지. 위 ①②③ 을 모두 통과해야 한다."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:  # 포트 자리에 숫자가 아닌 값 등
+        return False
+    if parts.scheme not in ('http', 'https'):
+        return False
+    host = (parts.hostname or '').lower().rstrip('.')
+    if not host or host not in allowed_hosts:
+        return False
+    if port not in (None, 80, 443):
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False  # IP 를 직접 적은 주소는 채용 사이트에서 쓸 일이 없다
+    except ValueError:
+        pass
+    return _resolves_to_public_ip(host)
+
+
 def fetch_posting_details(postings, save=True):
     """1차 키워드에 걸린 공고 중 상세 링크가 있고 아직 본문이 없는 것만 열어 jd_text 를 채운다.
 
     전체 공고 수백 건을 매번 열면 느리고 부하가 크므로, 알림 후보로 추려진 소수 공고만
     크롬 세션 하나로 순회한다. 개별 상세 페이지가 시간 초과·오류가 나도 건너뛰고 계속 진행한다.
+    주소가 _safe_detail_url 을 통과하지 못하면 열지 않는다(위 '상세 페이지 주소 검사').
     """
     from .models import JobPosting
 
-    targets = [
-        p for p in postings
-        if not (p.jd_text or '').strip() and _usable_link(p.url, p.company.career_url)
-    ][:MAX_DETAIL_FETCH_PER_RUN]
+    allowed_by_company = {}
+    targets = []
+    for p in postings:
+        if (p.jd_text or '').strip() or not _usable_link(p.url, p.company.career_url):
+            continue
+        if p.company_id not in allowed_by_company:
+            allowed_by_company[p.company_id] = _allowed_detail_hosts(p.company)
+        if not _safe_detail_url(p.url, allowed_by_company[p.company_id]):
+            logger.warning('[%s] 허용되지 않은 상세 주소라 열지 않습니다: %s', p.company.code, p.url)
+            continue
+        targets.append(p)
+        if len(targets) >= MAX_DETAIL_FETCH_PER_RUN:
+            break
     if not targets:
         return 0
 
@@ -369,6 +450,12 @@ def fetch_posting_details(postings, save=True):
             try:
                 driver.get(posting.url)
                 time.sleep(DETAIL_RENDER_PAUSE)
+                # 리다이렉트로 허용 밖(내부망·다른 도메인)에 도착했으면 본문을 쓰지 않는다.
+                final_url = driver.current_url
+                if not _safe_detail_url(final_url, allowed_by_company[posting.company_id]):
+                    logger.warning('[%s] 상세 페이지가 허용 밖 주소로 이동해 본문을 버립니다: %s -> %s',
+                                   posting.company.code, posting.url, final_url)
+                    continue
                 raw = driver.execute_script(
                     "const el = document.querySelector('main, article, [role=\"main\"]') || document.body;"
                     "return el ? (el.innerText || '') : '';"

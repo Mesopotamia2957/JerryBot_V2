@@ -879,12 +879,14 @@ class DetailFetchTests(TestCase):
         class _FakeDriver:
             def __init__(self):
                 self.visited = []
+                self.current_url = ''
 
             def set_page_load_timeout(self, _):
                 pass
 
             def get(self, url):
                 self.visited.append(url)
+                self.current_url = url
 
             def execute_script(self, _):
                 return '  담당 업무\n\n\nSpring Boot 기반 백엔드 개발  '
@@ -894,6 +896,7 @@ class DetailFetchTests(TestCase):
 
         fake_drv = _FakeDriver()
         with patch('Crawling_App.crawler.build_driver', return_value=fake_drv), \
+             patch('Crawling_App.crawler._resolves_to_public_ip', return_value=True), \
              patch('Crawling_App.crawler.DETAIL_RENDER_PAUSE', 0):
             fetched = crawler.fetch_posting_details([p_modal, p_detail, p_cached])
 
@@ -935,3 +938,208 @@ class WebLlmApiTests(TestCase):
             self.assertEqual(len(decisions['items']), 1)
             self.assertEqual(decisions['items'][0]['reason'], '신입 전형 공고로 제외')
             self.assertEqual(decisions['items'][0]['decisionLabel'], 'LLM 제외')
+
+
+class _RedirectingDriver:
+    """상세 수집용 크롬 대역. redirects 에 적은 주소로 '도착'한 것처럼 current_url 을 바꾼다."""
+
+    def __init__(self, redirects=None):
+        self.visited = []
+        self.current_url = ''
+        self.redirects = redirects or {}
+
+    def set_page_load_timeout(self, _):
+        pass
+
+    def get(self, url):
+        self.visited.append(url)
+        self.current_url = self.redirects.get(url, url)
+
+    def execute_script(self, _):
+        return '내부 서비스 응답 본문'
+
+    def quit(self):
+        pass
+
+
+class DetailUrlSafetyTests(TestCase):
+    """상세 페이지는 그 회사 채용 호스트·기본 포트·공인 IP 로만 연다 (내부망·메타데이터 차단)."""
+
+    def setUp(self):
+        self.company = Company.objects.create(code='naver', name='네이버',
+                                              career_url='https://recruit.navercorp.com/rcrt/list.do')
+        self.allowed = {'recruit.navercorp.com'}
+
+    def test_rejects_other_hosts_internal_names_ip_literals_and_odd_ports(self):
+        from .crawler import _safe_detail_url
+
+        with patch('Crawling_App.crawler._resolves_to_public_ip', return_value=True):
+            self.assertTrue(_safe_detail_url('https://recruit.navercorp.com/rcrt/view.do?annoId=1', self.allowed))
+            self.assertTrue(_safe_detail_url('https://RECRUIT.navercorp.com./view', self.allowed))
+            for bad in [
+                'https://evil.example.com/view',             # 다른 도메인
+                'http://finance-api:8000/api/admin/users',   # 내부 서비스 이름
+                'http://169.254.169.254/latest/meta-data/',  # 클라우드 메타데이터 (IP 직접)
+                'http://127.0.0.1/',                          # 루프백
+                'https://recruit.navercorp.com:8443/view',   # 기본 포트가 아님
+                'https://recruit.navercorp.com:abc/view',    # 포트 자리가 숫자가 아님
+                'file:///etc/passwd',
+                'javascript:alert(1)',
+                'https://user@evil.example.com/recruit.navercorp.com',
+            ]:
+                self.assertFalse(_safe_detail_url(bad, self.allowed), bad)
+
+    def test_rejects_hosts_resolving_to_private_or_link_local_ips(self):
+        from .crawler import _resolves_to_public_ip
+
+        def fake_getaddrinfo(ips):
+            return lambda host, port: [(2, 1, 6, '', (ip, 0)) for ip in ips]
+
+        with patch('Crawling_App.crawler.socket.getaddrinfo', fake_getaddrinfo(['223.130.200.104'])):
+            self.assertTrue(_resolves_to_public_ip('recruit.navercorp.com'))
+        for ips in (['10.0.0.5'], ['169.254.169.254'], ['172.18.0.3'], ['223.130.200.104', '127.0.0.1'], ['::1']):
+            with patch('Crawling_App.crawler.socket.getaddrinfo', fake_getaddrinfo(ips)):
+                self.assertFalse(_resolves_to_public_ip('recruit.navercorp.com'), ips)
+        with patch('Crawling_App.crawler.socket.getaddrinfo', side_effect=OSError('NXDOMAIN')):
+            self.assertFalse(_resolves_to_public_ip('nowhere.invalid'))
+
+    def test_site_spec_detail_hosts_extend_allowed_hosts(self):
+        from .crawler import _allowed_detail_hosts
+
+        hl = Company.objects.create(code='hl_klemove', name='HL클레무브',
+                                    career_url='https://www.hlklemove.com/recruit/applicant.do')
+        hosts = _allowed_detail_hosts(hl)
+        self.assertIn('www.hlklemove.com', hosts)
+        self.assertIn('recruit.hlklemove.com', hosts)
+        self.assertIn('hlcompany.recruiter.co.kr', hosts)
+        self.assertEqual(_allowed_detail_hosts(self.company), {'recruit.navercorp.com'})
+
+    def test_fetch_skips_disallowed_links_and_discards_redirect_to_internal(self):
+        from . import crawler
+
+        p_ok, p_evil, p_redirect = services.store_postings(self.company, [
+            row('정상 상세', 'https://recruit.navercorp.com/view/1'),
+            row('내부망 링크', 'http://finance-api:8000/api/admin/users'),
+            row('리다이렉트', 'https://recruit.navercorp.com/view/3'),
+        ])[0]
+        drv = _RedirectingDriver({'https://recruit.navercorp.com/view/3': 'http://169.254.169.254/latest/meta-data/'})
+        with patch('Crawling_App.crawler.build_driver', return_value=drv), \
+             patch('Crawling_App.crawler._resolves_to_public_ip', return_value=True), \
+             patch('Crawling_App.crawler.DETAIL_RENDER_PAUSE', 0):
+            fetched = crawler.fetch_posting_details([p_ok, p_evil, p_redirect])
+
+        self.assertEqual(fetched, 1)
+        self.assertNotIn('http://finance-api:8000/api/admin/users', drv.visited)  # 아예 열지 않음
+        p_ok.refresh_from_db()
+        p_redirect.refresh_from_db()
+        self.assertEqual(p_ok.jd_text, '내부 서비스 응답 본문')
+        self.assertEqual(p_redirect.jd_text, '')  # 허용 밖에 도착한 페이지 본문은 버림
+
+    def test_no_browser_when_every_link_is_disallowed(self):
+        from . import crawler
+
+        (p_evil,) = services.store_postings(self.company, [row('외부', 'https://evil.example.com/view/9')])[0]
+        with patch('Crawling_App.crawler.build_driver') as build:
+            self.assertEqual(crawler.fetch_posting_details([p_evil]), 0)
+        build.assert_not_called()
+
+
+class LlmClientErrorCodeTests(TestCase):
+    """게이트웨이 통신 실패를 '연결 안 됨(socket_error)' 과 '느림(timeout)' 으로 나눠 돌려준다."""
+
+    def _posting(self):
+        company = Company.objects.create(code='naver', name='네이버', career_url='https://ex.com/list')
+        return services.store_postings(company, [row('백엔드 개발자', 'https://ex.com/1')])[0][0]
+
+    def test_missing_socket_is_socket_error(self):
+        import tempfile
+
+        from .llm_client import LlmGatewayError, evaluate_posting
+
+        path = tempfile.mktemp(suffix='.sock')  # 만들지 않은 경로
+        with override_settings(LLM_GATEWAY_SOCKET=path):
+            with self.assertRaises(LlmGatewayError) as ctx:
+                evaluate_posting(self._posting(), ['백엔드'])
+        self.assertEqual(ctx.exception.error_code, 'socket_error')
+
+    def test_slow_gateway_is_timeout_not_socket_error(self):
+        import os
+        import socket
+        import tempfile
+        import threading
+
+        from .llm_client import LlmGatewayError, evaluate_posting
+
+        path = os.path.join(tempfile.mkdtemp(prefix='jbgw'), 'gw.sock')
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(path)
+        srv.listen(1)
+        release = threading.Event()
+
+        def slow_server():
+            conn, _ = srv.accept()
+            with conn:
+                conn.recv(65536)
+                release.wait(5)  # 답하지 않고 붙잡고 있다
+
+        t = threading.Thread(target=slow_server, daemon=True)
+        t.start()
+        try:
+            with override_settings(LLM_GATEWAY_SOCKET=path):
+                with self.assertRaises(LlmGatewayError) as ctx:
+                    evaluate_posting(self._posting(), ['백엔드'], timeout=0.3)
+            self.assertEqual(ctx.exception.error_code, 'timeout')
+        finally:
+            release.set()
+            t.join(2)
+            srv.close()
+
+
+class LlmFallbackPolicyTests(TestCase):
+    """느림(timeout)은 한 번은 넘어가고, 연달아 느리거나 연결이 안 되면 남은 공고는 부르지 않는다."""
+
+    def setUp(self):
+        self.company = Company.objects.create(code='naver', name='네이버', career_url='https://ex.com/list')
+        services.store_postings(self.company, [
+            row('백엔드 개발자 A', 'https://ex.com/jobs/1'),
+            row('백엔드 개발자 B', 'https://ex.com/jobs/2'),
+            row('백엔드 개발자 C', 'https://ex.com/jobs/3'),
+        ])
+        self.subscriber, _ = services.get_or_create_subscriber('U1', channel_id='D1')
+        services.add_keywords(self.subscriber, ['백엔드'])
+        self.ok = {'match': True, 'summary': '', 'tech_stack': '', 'reason': '조건 부합', 'model': 'claude/sonnet'}
+
+    def _run(self, side_effect):
+        client = _FakeSlack()
+        with override_settings(LLM_GATEWAY_SOCKET='/tmp/fake.sock'), \
+             patch('Crawling_App.crawler.fetch_posting_details', return_value=0), \
+             patch('Crawling_App.llm_client.evaluate_posting', side_effect=side_effect) as eval_mock:
+            sent = notifications.notify_subscriber(self.subscriber, client=client)
+        reasons = sorted(Notification.objects.filter(decision='sent').values_list('reason', flat=True))
+        return sent, eval_mock.call_count, reasons
+
+    def test_single_timeout_keeps_judging_next_postings(self):
+        from .llm_client import LlmGatewayError
+
+        slow = LlmGatewayError('게이트웨이 응답 시간 초과(100초)', error_code='timeout')
+        sent, calls, reasons = self._run([slow, self.ok, self.ok])
+        self.assertEqual((sent, calls), (3, 3))
+        self.assertIn('LLM 미판정(폴백): 응답 시간 초과', reasons)
+
+    def test_two_consecutive_timeouts_stop_calling(self):
+        from .llm_client import LlmGatewayError
+
+        slow = LlmGatewayError('게이트웨이 응답 시간 초과(100초)', error_code='timeout')
+        sent, calls, reasons = self._run([slow, slow, self.ok])
+        self.assertEqual((sent, calls), (3, 2))
+        self.assertIn('LLM 미판정(게이트웨이 중단 폴백)', reasons)
+
+    def test_socket_error_stops_immediately_and_hides_raw_error(self):
+        from .llm_client import LlmGatewayError
+
+        down = LlmGatewayError("게이트웨이 소켓 연결 실패: [Errno 2] No such file or directory: '/run-llm/llm.sock'",
+                               error_code='socket_error')
+        sent, calls, reasons = self._run([down, self.ok, self.ok])
+        self.assertEqual((sent, calls), (3, 1))
+        self.assertIn('LLM 미판정(폴백): 게이트웨이 연결 안 됨', reasons)
+        self.assertFalse(any('/run-llm' in r or 'Errno' in r for r in reasons))

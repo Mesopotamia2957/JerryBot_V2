@@ -54,6 +54,9 @@ class SiteSpec:
     # 공고별 상세 주소가 아예 없는 사이트(클릭하면 모달만 뜨는 경우)는 False.
     # 링크를 못 뽑는 게 정상이므로 check_sites 가 경고하지 않는다.
     has_detail_link: bool = True
+    # 상세 링크가 채용 페이지와 다른 호스트에 있는 사이트만 적는다(예: 외부 채용 솔루션).
+    # 알림 전 상세 본문 수집은 채용 페이지 호스트와 여기 적은 호스트만 연다(crawler._safe_detail_url).
+    detail_hosts: tuple = ()
 
     # 항목 필터링
     include_meta: tuple = ()       # meta 에 이 문자열이 있는 공고만 수집
@@ -160,6 +163,8 @@ SITES = [
         title_selector='.recruit-board__title',
         meta_selector='.recruit-board__date',
         require_text=('.recruit-board__dday .day', '접수중'),
+        # 상세 공고는 자체 채용 사이트와 리크루터(외부 솔루션) 두 곳에 나뉘어 있다 (2026-12-02 DB 확인)
+        detail_hosts=('recruit.hlklemove.com', 'hlcompany.recruiter.co.kr'),
         aliases=('hl클레무브', 'HL클레무브'),
     ),
     SiteSpec(

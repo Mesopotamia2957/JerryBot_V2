@@ -16,6 +16,16 @@ logger = logging.getLogger(__name__)
 
 MAX_ITEMS_PER_MESSAGE = 20
 
+# LLM 판정 실패 처리 (llm_client 의 error_code 기준)
+CIRCUIT_BREAK_CODES = ('quota_exceeded', 'socket_error')  # 남은 공고도 실패할 것이 확실한 경우
+MAX_CONSECUTIVE_TIMEOUTS = 2
+FALLBACK_REASONS = {
+    'socket_error': '게이트웨이 연결 안 됨',
+    'timeout': '응답 시간 초과',
+    'quota_exceeded': '일일 한도 초과',
+    'llm_failed': 'LLM 호출 실패',
+}
+
 
 def pending_postings(subscriber):
     """이 구독자의 키워드에 맞으면서 아직 처리(발송·제외)하지 않은 공개 공고."""
@@ -150,6 +160,7 @@ def _filter_postings_with_llm(subscriber, postings, dry_run=False):
     to_send = []
     filtered = []
     circuit_open = False
+    consecutive_timeouts = 0
 
     for posting in postings:
         if circuit_open:
@@ -159,14 +170,24 @@ def _filter_postings_with_llm(subscriber, postings, dry_run=False):
         try:
             verdict = llm_client.evaluate_posting(posting, keywords, filter_prompt=filter_prompt)
         except llm_client.LlmGatewayError as exc:
+            # 원문(소켓 경로·errno 등)은 로그에만 남기고, 구독자가 보는 판정 사유에는 짧은 분류만 넣는다.
             logger.warning(
-                'LLM 판정 실패, 1차 키워드 매칭으로 발송합니다 (subscriber=%s, posting=%s): %s',
-                subscriber.slack_user_id, posting.pk, exc,
+                'LLM 판정 실패(%s), 1차 키워드 매칭으로 발송합니다 (subscriber=%s, posting=%s): %s',
+                exc.error_code or '?', subscriber.slack_user_id, posting.pk, exc,
             )
-            if exc.error_code in ('quota_exceeded', 'socket_error'):
+            if exc.error_code in CIRCUIT_BREAK_CODES:
+                # 데몬이 꺼졌거나 한도를 다 썼다 — 남은 공고도 똑같이 실패하므로 더 부르지 않는다.
                 circuit_open = True
-            to_send.append((posting, f'LLM 미판정(폴백): {exc}'))
+            elif exc.error_code == 'timeout':
+                # 느린 건 일시적일 수 있어 한 번은 다음 공고를 계속 시도한다.
+                # 연달아 느리면 건마다 100초씩 기다리게 되므로 그때 끊는다.
+                consecutive_timeouts += 1
+                if consecutive_timeouts >= MAX_CONSECUTIVE_TIMEOUTS:
+                    circuit_open = True
+            to_send.append((posting, f'LLM 미판정(폴백): {FALLBACK_REASONS.get(exc.error_code, "판정 오류")}'))
             continue
+
+        consecutive_timeouts = 0
 
         if not dry_run:
             _save_posting_llm_fields(posting, verdict['summary'], verdict['tech_stack'])
