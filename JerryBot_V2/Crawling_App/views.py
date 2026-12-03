@@ -15,7 +15,7 @@ from rest_framework.decorators import api_view, authentication_classes
 from rest_framework.response import Response
 
 from . import llm_client, services, webauth
-from .models import Company, CrawlRequest, JobPosting, Keyword, Notification, Subscriber
+from .models import Company, JobPosting, Keyword, Notification, Subscriber
 from .serializers import CompanySerializer, JobPostingSerializer, SubscriberSerializer
 from .sites import SITES, get_spec
 
@@ -28,6 +28,7 @@ def require_api_key(view):
 
     @wraps(view)
     def wrapper(request, *args, **kwargs):
+        """X-API-Key 가 설정값과 다르면 401. 설정값이 비어 있으면(로컬 개발) 검사하지 않는다."""
         expected = getattr(settings, 'JERRYBOT_API_KEY', '')
         if expected and request.headers.get('X-API-Key') != expected:
             return Response({'detail': 'invalid api key'}, status=status.HTTP_401_UNAUTHORIZED)
@@ -244,6 +245,7 @@ def require_web_login(view):
 
     @wraps(view)
     def wrapper(request, *args, **kwargs):
+        """슬랙 로그인 쿠키로 사용자를 찾아 그 Subscriber 를 뷰에 넘긴다. 로그인 안 했으면 401 과 로그인 주소."""
         slack_user_id = webauth.current_slack_user_id(request)
         if not slack_user_id:
             return Response(

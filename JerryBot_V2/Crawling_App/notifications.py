@@ -99,6 +99,7 @@ def _client():
 
 
 def _fit_field(model_cls, field_name, value):
+    """모델 칸의 max_length 에 맞게 자른다(LLM 이 길게 답해도 저장이 실패하지 않게)."""
     max_len = model_cls._meta.get_field(field_name).max_length
     return (value or '')[:max_len]
 
@@ -131,6 +132,7 @@ def _mark_sent(subscriber, postings):
 
 
 def _save_posting_llm_fields(posting, summary, tech_stack):
+    """LLM 이 뽑은 요약·기술스택을 공고에 저장한다. 값이 비었거나 같으면 쓰지 않는다(바뀐 칸만 UPDATE)."""
     summary_fit = _fit_field(JobPosting, 'llm_summary', summary)
     stack_fit = _fit_field(JobPosting, 'llm_stack', tech_stack)
     updates = {}

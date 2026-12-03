@@ -359,6 +359,7 @@ def _clean_jd_text(raw):
 # ---------------------------------------------------------------------------
 
 def _host_of(url):
+    """주소의 호스트 이름(소문자, 끝 점 제거). 주소가 깨졌으면 빈 문자열."""
     try:
         return (urlsplit(url).hostname or '').lower().rstrip('.')
     except ValueError:

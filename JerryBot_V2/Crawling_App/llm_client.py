@@ -28,11 +28,13 @@ class LlmGatewayError(RuntimeError):
     """호스트 LLM 게이트웨이 통신·판정 실패."""
 
     def __init__(self, message, error_code=''):
+        """error_code: socket_error·timeout·quota_exceeded 등. 알림 파이프라인이 이 값으로 폴백·중단을 정한다."""
         super().__init__(message)
         self.error_code = error_code
 
 
 def socket_path():
+    """설정의 게이트웨이 소켓 경로(LLM_GATEWAY_SOCKET). 비어 있으면 LLM 판정을 쓰지 않는 환경."""
     return (getattr(settings, 'LLM_GATEWAY_SOCKET', '') or '').strip()
 
 

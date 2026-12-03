@@ -10,7 +10,7 @@ from django.core.validators import URLValidator
 from django.db import transaction
 from django.utils import timezone
 
-from .crawler import CrawlError, crawl
+from .crawler import crawl
 from .models import Company, CrawlRequest, JobPosting, Keyword, Subscriber
 from .sites import SITES, get_spec
 

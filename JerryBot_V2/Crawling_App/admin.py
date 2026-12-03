@@ -46,6 +46,7 @@ class JerryActionForm(ActionForm):
     """기본 '---------' 대신 무엇을 고르는 칸인지 바로 보이게 바꾼다."""
 
     def __init__(self, *args, **kwargs):
+        """작업 선택 목록의 빈 칸 문구를 '---------' 대신 '작업 선택…' 으로 바꾼다."""
         super().__init__(*args, **kwargs)
         choices = list(self.fields['action'].choices)
         if choices and choices[0][0] == '':
@@ -62,10 +63,12 @@ class JerryModelAdmin(admin.ModelAdmin):
     action_form = JerryActionForm
 
     def changelist_view(self, request, extra_context=None):
+        """목록 화면 큰 제목을 Django 기본('변경할 … 선택') 대신 모델 이름(복수형)으로."""
         extra_context = {'title': self.model._meta.verbose_name_plural, **(extra_context or {})}
         return super().changelist_view(request, extra_context)
 
     def get_actions(self, request):
+        """기본 '선택된 … 삭제' 작업의 문구만 짧게 바꾼다(동작은 그대로)."""
         actions = super().get_actions(request)
         if 'delete_selected' in actions:
             func, name, _ = actions['delete_selected']
@@ -250,6 +253,7 @@ class JobPostingAdmin(JerryModelAdmin):
         return actions
 
     def get_queryset(self, request):
+        """목록에서 행마다 회사를 따로 조회하지 않게(N+1 쿼리) 한 번에 붙여 가져온다."""
         return super().get_queryset(request).select_related('company')
 
     @admin.display(description='공고', ordering='title')
@@ -316,6 +320,7 @@ class SubscriberAdmin(JerryModelAdmin):
     actions = ['enable_notify', 'disable_notify']
 
     def get_queryset(self, request):
+        """행마다 키워드를 따로 조회하지 않게 한 번에 미리 가져온다(prefetch)."""
         return super().get_queryset(request).prefetch_related('keywords')
 
     @admin.display(description='구독자', ordering='display_name')
@@ -371,6 +376,7 @@ class KeywordAdmin(JerryModelAdmin):
     ordering = ['subscriber', 'text']
 
     def get_queryset(self, request):
+        """행마다 구독자를 따로 조회하지 않게 붙여 가져온다."""
         return super().get_queryset(request).select_related('subscriber')
 
     @admin.display(description='키워드', ordering='text')
@@ -403,6 +409,7 @@ class NotificationAdmin(JerryModelAdmin):
         return False
 
     def get_queryset(self, request):
+        """행마다 구독자·공고·회사를 따로 조회하지 않게 붙여 가져온다."""
         return super().get_queryset(request).select_related('subscriber', 'posting__company')
 
     @admin.display(description='공고', ordering='posting__title')
@@ -458,6 +465,7 @@ class CrawlRequestAdmin(JerryModelAdmin):
         return False
 
     def get_queryset(self, request):
+        """행마다 요청자를 따로 조회하지 않게 붙여 가져온다."""
         return super().get_queryset(request).select_related('requester')
 
     @admin.display(description='요청 기업', ordering='company_name')

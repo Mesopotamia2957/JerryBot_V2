@@ -29,6 +29,7 @@ class Command(BaseCommand):
     help = '채용 사이트를 크롤링해 DB에 저장한다.'
 
     def add_arguments(self, parser):
+        """명령행 옵션: -c 기업 코드(여러 번), --notify 크롤링 뒤 알림 등."""
         parser.add_argument('-c', '--company', action='append', default=[],
                             help='기업 코드. 여러 번 지정 가능. 생략하면 전체.')
         parser.add_argument('--notify', action='store_true',
