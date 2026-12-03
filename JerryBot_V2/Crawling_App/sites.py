@@ -128,7 +128,7 @@ NAVER_STYLE = dict(
     link_pattern=r"show\(['\"]?(\d+)['\"]?\)",
 )
 
-# greetinghr 를 쓰는 기업(여기어때·SSG·야놀자·두들린)은 마크업이 같다.
+# greetinghr 를 쓰는 기업(여기어때·SSG·야놀자·두들린·올리브영)은 마크업이 같다.
 #
 # 예전에는 ul.Flex__FlexCol-sc-uu75bp-1.iKWWXF 처럼 빌드할 때 생성되는 해시 클래스를 썼는데,
 # 사이트가 재배포되면서 클래스명이 바뀌어 4곳이 한꺼번에 0건이 됐다.
@@ -329,6 +329,12 @@ SITES = [
         title_selector='h3',
         meta_attr='data-department-slugs',
         meta_label='직군',
+    ),
+    SiteSpec(
+        code='oliveyoung', name='올리브영', http='greeting',
+        url='https://career.oliveyoung.com/ko/apply',
+        aliases=('cj올리브영', 'CJ올리브영', '올영'),
+        **GREETING_STYLE,
     ),
 ]
 

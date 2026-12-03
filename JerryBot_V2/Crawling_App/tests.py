@@ -401,6 +401,8 @@ class SiteSpecTests(TestCase):
 
     def test_lookup_by_alias(self):
         self.assertEqual(get_spec('hl클레무브').code, 'hl_klemove')
+        self.assertEqual(get_spec('올리브영').code, 'oliveyoung')
+        self.assertEqual(get_spec('CJ올리브영').code, 'oliveyoung')
 
     def test_unknown_returns_none(self):
         self.assertIsNone(get_spec('없는회사'))
@@ -1574,16 +1576,19 @@ class HttpCollectTests(TestCase):
             {'queryKey': ['openings'], 'state': {'data': [
                 {'openingId': 17129, 'title': '[두들린] 인재풀 등록', 'openingJobPosition': {'openingJobPositions': [
                     {'workspaceOccupation': {'occupation': '인재풀'}}, {'workspaceOccupation': {'occupation': '인재풀'}}]}},
+                {'openingId': 245975, 'title': 'MD (파트 리드)', 'openingJobPosition': {'openingJobPositions': [
+                    {'workspaceOccupation': None, 'workspaceJob': {'job': 'MD'}}]}},
                 {'openingId': 28796, 'title': '✈️ Talent Pool', 'openingJobPosition': None},
             ]}},
         ]}}}}
         nd = f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(data, ensure_ascii=False)}</script>'
-        html = '<html>' + '<a data-testid="공고_아이템"></a>' * 2 + nd + '</html>'   # 서버가 그린 카드 2개 = JSON 2건
+        html = '<html>' + '<a data-testid="공고_아이템"></a>' * 3 + nd + '</html>'   # 서버가 그린 카드 3개 = JSON 3건
         with patch.object(httpcollect, '_get', return_value=html):
-            rows = httpcollect.collect(get_spec('doodlin'))
+            rows = httpcollect.collect(get_spec('oliveyoung'))
         self.assertEqual([(r['title'], r['url'], r['meta']) for r in rows], [
-            ('[두들린] 인재풀 등록', 'https://www.doodlin.co.kr/ko/o/17129', '인재풀'),     # 같은 직무 이름은 한 번만
-            ('✈️ Talent Pool', 'https://www.doodlin.co.kr/ko/o/28796', ''),
+            ('[두들린] 인재풀 등록', 'https://career.oliveyoung.com/ko/o/17129', '인재풀'),     # 같은 직무 이름은 한 번만
+            ('MD (파트 리드)', 'https://career.oliveyoung.com/ko/o/245975', 'MD'),             # 직군이 비면 직무(job) 사용
+            ('✈️ Talent Pool', 'https://career.oliveyoung.com/ko/o/28796', ''),
         ])
         with patch.object(httpcollect, '_get', return_value='<html>no data</html>'), \
              self.assertRaises(httpcollect.HttpCollectError):

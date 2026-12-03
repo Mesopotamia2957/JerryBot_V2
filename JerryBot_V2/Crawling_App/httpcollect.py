@@ -4,7 +4,7 @@
   crawler.crawl() 은 기업마다 헤드리스 크롬을 띄운다. 한 곳에 5~15초, 크롬 프로세스 하나가 수백 MB 를 쓴다.
   그런데 몇몇 채용 페이지는 공고 목록을 이미 데이터로 내려 준다.
     - 네이버·스노우: 페이지가 스크롤할 때 부르는 목록 JSON(/rcrt/loadJobList.do)
-    - 그리팅(GC컴퍼니·두들린·SSG): Next.js 가 페이지에 심어 둔 JSON(__NEXT_DATA__ 의 openings 쿼리)
+    - 그리팅(GC컴퍼니·두들린·SSG·올리브영): Next.js 가 페이지에 심어 둔 JSON(__NEXT_DATA__ 의 openings 쿼리)
     - 당근: 서버가 그린 HTML 에 공고 카드가 다 들어 있음
   이런 곳은 HTTP 요청 한두 번이면 같은 결과를 얻는다.
 
@@ -137,12 +137,16 @@ def collect_greeting(spec):
         if not title or not o.get('openingId'):
             continue
         positions = ((o.get('openingJobPosition') or {}).get('openingJobPositions')) or []
-        names = []
+        occs, jobs = [], []
         for p in positions:
-            name = ((p or {}).get('workspaceOccupation') or {}).get('occupation')
-            if name and name not in names:
-                names.append(name)
-        rows.append(_row(spec, title, urllib.parse.urljoin(spec.url, f"/ko/o/{o['openingId']}"), ' · '.join(names)))
+            occ = ((p or {}).get('workspaceOccupation') or {}).get('occupation')
+            job = ((p or {}).get('workspaceJob') or {}).get('job')
+            if occ and occ not in occs:
+                occs.append(occ)
+            if job and job not in jobs:
+                jobs.append(job)
+        # 그리팅 카드는 직군이 있으면 직군을, 직군이 비었으면 직무(올리브영 MD·BPO 등)를 첫 줄에 그린다
+        rows.append(_row(spec, title, urllib.parse.urljoin(spec.url, f"/ko/o/{o['openingId']}"), ' · '.join(occs or jobs)))
     return rows
 
 
