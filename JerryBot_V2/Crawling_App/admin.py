@@ -233,12 +233,13 @@ class JobPostingAdmin(JerryModelAdmin):
 
     list_display = ['posting_info', 'company', 'status_badge', 'seen_info', 'detail_link']
     list_display_links = None
-    list_filter = ['is_open', 'company']
+    list_filter = ['is_open', 'analysis_state', 'job_family', 'employment_type', 'company']   # 분석 값으로도 거른다
     search_fields = ['title', 'meta', 'llm_summary', 'llm_stack']
     date_hierarchy = 'first_seen_at'
     ordering = ['-first_seen_at']
     readonly_fields = ['company', 'title', 'url', 'meta', 'meta_label',
-                       'llm_summary', 'llm_stack', 'jd_text', 'fingerprint',
+                       'llm_summary', 'llm_stack', 'job_family', 'career_min', 'career_max', 'employment_type',
+                       'analysis_state', 'analyzed_at', 'jd_text', 'fingerprint',
                        'first_seen_at', 'last_seen_at', 'closed_at']
     actions = ['mark_closed']
 
@@ -316,6 +317,8 @@ class SubscriberAdmin(JerryModelAdmin):
     list_display_links = None
     list_filter = ['notify_enabled', 'llm_filter_enabled']
     search_fields = ['slack_user_id', 'display_name', 'filter_prompt']
+    # Gemini 키 상태·가입 시각은 화면(마이페이지)·시스템이 정한다. 관리자는 보기만 한다(키 자체는 여기 없다).
+    readonly_fields = ['notify_from', 'gemini_key_last4', 'gemini_model', 'gemini_key_checked_at', 'created_at']
     inlines = [KeywordInline]
     actions = ['enable_notify', 'disable_notify']
 

@@ -62,6 +62,18 @@ class Company(models.Model):
         return 'ok'
 
 
+# 공고 공통 분석(호스트 게이트웨이 job_extract, 공고당 1번)이 고르는 값. 게이트웨이 llm_gateway.py 의
+# JOB_FAMILIES·EMPLOYMENT_TYPES 와 키가 같아야 한다(다르면 게이트웨이가 준 값이 저장 단계에서 '알 수 없음'이 된다).
+JOB_FAMILIES = [
+    ('backend', '백엔드'), ('frontend', '프론트엔드'), ('fullstack', '풀스택'), ('mobile', '모바일(iOS·Android)'),
+    ('data', '데이터 엔지니어·분석'), ('ml', 'AI·머신러닝'), ('devops', 'DevOps·인프라·SRE'), ('security', '보안'),
+    ('qa', 'QA·테스트'), ('embedded', '임베디드·하드웨어'), ('game', '게임 클라이언트'), ('pm', '기획·PM·PO'),
+    ('design', '디자인'), ('other', '기타(비개발 직군 포함)'),
+]
+EMPLOYMENT_TYPES = [('fulltime', '정규직'), ('contract', '계약직'), ('intern', '인턴'), ('other', '기타')]
+ANALYSIS_STATES = [('', '분석 전'), ('done', '분석됨'), ('failed', '분석 실패')]
+
+
 class JobPostingQuerySet(models.QuerySet):
     """공고 조회에서 반복되는 필터를 모아 둔 곳. JobPosting.objects 가 이걸 쓴다."""
 
@@ -94,6 +106,15 @@ class JobPosting(models.Model):
     jd_text = models.TextField(blank=True, default='', verbose_name='상세 본문')
     llm_summary = models.CharField(max_length=300, blank=True, default='', verbose_name='LLM 요약')
     llm_stack = models.CharField(max_length=200, blank=True, default='', verbose_name='기술 스택')
+    # 공통 분석 결과. 구독자별 정형 조건(희망 직군·내 경력·고용 형태) 필터가 쓴다. 빈 값·None = 알 수 없음 → 필터 통과.
+    job_family = models.CharField(max_length=20, blank=True, default='', choices=JOB_FAMILIES, verbose_name='직군')
+    career_min = models.PositiveSmallIntegerField(null=True, blank=True, verbose_name='최소 경력(년)')  # 신입 = 0
+    career_max = models.PositiveSmallIntegerField(null=True, blank=True, verbose_name='최대 경력(년)')
+    employment_type = models.CharField(max_length=20, blank=True, default='', choices=EMPLOYMENT_TYPES,
+                                       verbose_name='고용 형태')
+    analysis_state = models.CharField(max_length=10, blank=True, default='', choices=ANALYSIS_STATES,
+                                      verbose_name='공통 분석')  # '' 이면 다음 알림 때 분석한다
+    analyzed_at = models.DateTimeField(null=True, blank=True, verbose_name='분석 시각')
 
     # 같은 공고를 다시 수집했을 때 중복 저장을 막는 키
     fingerprint = models.CharField(max_length=64, db_index=True)
@@ -146,6 +167,17 @@ class Subscriber(models.Model):
     llm_filter_enabled = models.BooleanField(default=True, verbose_name='LLM 맥락 필터')
     filter_prompt = models.TextField(blank=True, default='', verbose_name='희망·제외 조건',
                                      help_text='예: Java/Spring 또는 Python 백엔드 경력직. 인턴·물리 서버 관리 제외')
+    # 정형 조건(마이페이지). LLM 없이 DB 값으로 거른다. 비어 있으면 그 조건은 보지 않는다.
+    pref_job_families = models.JSONField(default=list, blank=True, verbose_name='희망 직군')          # JOB_FAMILIES 키 목록
+    pref_career_years = models.PositiveSmallIntegerField(null=True, blank=True, verbose_name='내 경력(년)')
+    pref_employment_types = models.JSONField(default=list, blank=True, verbose_name='희망 고용 형태')  # EMPLOYMENT_TYPES 키 목록
+    # 이 시각 이후 처음 수집한 공고만 알린다. 새 구독자는 가입 순간으로 정해, 가입하자마자 열려 있던 공고가
+    # 한꺼번에 몰려오지 않게 한다. 비어 있으면 제한 없음(이 기능 전부터 쓰던 구독자).
+    notify_from = models.DateTimeField(null=True, blank=True, verbose_name='알림 시작 시각')
+    # 외부 사용자가 등록한 Gemini API 키의 상태만. 키 자체는 호스트 게이트웨이가 암호화해 보관한다(BYOK).
+    gemini_key_last4 = models.CharField(max_length=4, blank=True, default='', verbose_name='Gemini 키 끝 4자리')
+    gemini_model = models.CharField(max_length=80, blank=True, default='', verbose_name='Gemini 판정 모델')
+    gemini_key_checked_at = models.DateTimeField(null=True, blank=True, verbose_name='Gemini 키 확인 시각')
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='등록 시각')
 
     class Meta:

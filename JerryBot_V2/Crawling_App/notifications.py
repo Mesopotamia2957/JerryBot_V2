@@ -8,9 +8,10 @@ import logging
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.utils import timezone
 
 from . import crawler, llm_client
-from .models import JobPosting, Notification, Subscriber
+from .models import EMPLOYMENT_TYPES, JOB_FAMILIES, JobPosting, Notification, Subscriber
 
 logger = logging.getLogger(__name__)
 
@@ -18,26 +19,37 @@ MAX_ITEMS_PER_MESSAGE = 20
 
 # LLM 판정 실패 처리 (llm_client 의 error_code 기준)
 CIRCUIT_BREAK_CODES = ('quota_exceeded', 'socket_error')  # 남은 공고도 실패할 것이 확실한 경우
+# 외부 사용자 키(BYOK) 문제 — 그 사람의 남은 공고도 실패하므로 그 사람 판정만 멈춘다
+BYOK_STOP_CODES = ('byok_quota', 'byok_invalid', 'byok_missing', 'byok_unavailable')
 MAX_CONSECUTIVE_TIMEOUTS = 2
 FALLBACK_REASONS = {
     'socket_error': '게이트웨이 연결 안 됨',
     'timeout': '응답 시간 초과',
     'quota_exceeded': '일일 한도 초과',
     'llm_failed': 'LLM 호출 실패',
+    'byok_quota': '내 Gemini 키 한도 초과',
+    'byok_invalid': '내 Gemini 키가 거절됨 — 마이페이지에서 다시 등록',
+    'byok_missing': '등록된 Gemini 키 없음',
+    'byok_unavailable': '서버에서 키 판정을 쓸 수 없음',
 }
 
 
 def pending_postings(subscriber):
-    """이 구독자의 키워드에 맞으면서 아직 처리(발송·제외)하지 않은 공개 공고."""
+    """이 구독자의 키워드에 맞으면서 아직 처리(발송·제외)하지 않은 공개 공고.
+
+    notify_from 이 있으면(가입 이후 구독자) 그 시각 이후 처음 수집한 공고만 — 가입 전부터 열려 있던 공고를 몰아 보내지 않는다.
+    """
     keywords = subscriber.keyword_list()
     if not keywords:
         return JobPosting.objects.none()
-    return (JobPosting.objects
-            .select_related('company')
-            .open()
-            .matching(keywords)
-            .exclude(notifications__subscriber=subscriber)
-            .order_by('company__name', '-first_seen_at'))
+    qs = (JobPosting.objects
+          .select_related('company')
+          .open()
+          .matching(keywords)
+          .exclude(notifications__subscriber=subscriber))
+    if subscriber.notify_from:
+        qs = qs.filter(first_seen_at__gte=subscriber.notify_from)
+    return qs.order_by('company__name', '-first_seen_at')
 
 
 def esc(text):
@@ -146,80 +158,185 @@ def _save_posting_llm_fields(posting, summary, tech_stack):
         JobPosting.objects.filter(pk=posting.pk).update(**updates)
 
 
-def _filter_postings_with_llm(subscriber, postings, dry_run=False):
-    """2차 LLM 맥락 판정을 수행해 실제 발송할 [(posting, reason), ...] 목록을 돌려준다.
+# ---------------------------------------------------------------------------
+# 1단계: 공고 공통 분석 — 공고 1건당 1번 (구독자 수와 무관)
+# ---------------------------------------------------------------------------
 
-    - 게이트웨이가 설정되지 않았거나 구독자가 필터를 껐으면 1차 키워드 매칭 결과를 그대로 통과시킨다.
-    - 게이트웨이 장애·일일 한도 초과 시에는 알림이 누락되지 않도록 1차 매칭 결과를 폴백 발송한다.
+def analyze_postings(postings, dry_run=False):
+    """아직 분석하지 않은 공고만 골라 상세 본문을 한 번 가져오고, 게이트웨이 job_extract 로 분석해 저장한다.
+
+    여러 구독자에게 같은 공고가 걸려도 여기서 한 번만 분석한다(예전에는 구독자마다 상세 페이지를 열고 LLM 을 불렀다).
+    게이트웨이가 꺼졌거나 한도를 다 쓰면 멈추고, 남은 공고는 analysis_state='' 로 두어 다음 실행 때 다시 한다.
+    분석을 못 한 공고도 알림 대상에서 빠지지는 않는다 — 정형 필터가 '알 수 없음'으로 보고 통과시킨다.
+    돌려주는 것: 분석한 공고 수.
+    """
+    todo = [p for p in postings if not p.analysis_state]
+    if not todo or not llm_client.is_configured():
+        return 0
+    if dry_run:
+        logger.info('[dry-run] 공통 분석 대상 %d건 (LLM 은 부르지 않음)', len(todo))
+        return 0
+
+    crawler.fetch_posting_details(todo, save=True)   # 크롬 한 세션으로, 본문 없는 공고만
+    done, timeouts = 0, 0
+    for posting in todo:
+        try:
+            r = llm_client.extract_posting(posting)
+        except llm_client.LlmGatewayError as exc:
+            logger.warning('공통 분석 실패(%s) posting=%s: %s', exc.error_code or '?', posting.pk, exc)
+            if exc.error_code in CIRCUIT_BREAK_CODES:
+                break                                   # 데몬 꺼짐·한도 소진 — 나머지는 다음 실행에
+            if exc.error_code == 'timeout':
+                timeouts += 1
+                if timeouts >= MAX_CONSECUTIVE_TIMEOUTS:
+                    break
+                continue                                # 일시적일 수 있어 상태를 남기지 않고 다음 실행에 다시
+            JobPosting.objects.filter(pk=posting.pk).update(analysis_state='failed', analyzed_at=timezone.now())
+            posting.analysis_state = 'failed'           # LLM 이 이상한 답을 줌 — 같은 공고로 계속 실패하지 않게
+            continue
+        timeouts = 0
+        _save_analysis(posting, r)
+        done += 1
+    return done
+
+
+def _save_analysis(posting, r):
+    """분석 결과를 공고에 저장한다. 같은 Python 객체도 고쳐 두어, 이 실행 안의 필터가 바로 쓴다."""
+    families = {k for k, _ in JOB_FAMILIES}
+    employments = {k for k, _ in EMPLOYMENT_TYPES}
+    fields = {
+        'job_family': r.get('job_family') if r.get('job_family') in families else '',
+        'career_min': r.get('career_min') if isinstance(r.get('career_min'), int) else None,
+        'career_max': r.get('career_max') if isinstance(r.get('career_max'), int) else None,
+        'employment_type': r.get('employment_type') if r.get('employment_type') in employments else '',
+        'analysis_state': 'done',
+        'analyzed_at': timezone.now(),
+    }
+    if r.get('summary'):
+        fields['llm_summary'] = _fit_field(JobPosting, 'llm_summary', r['summary'])
+    if r.get('tech_stack'):
+        fields['llm_stack'] = _fit_field(JobPosting, 'llm_stack', str(r['tech_stack']).replace('`', ''))
+    JobPosting.objects.filter(pk=posting.pk).update(**fields)
+    for k, v in fields.items():
+        setattr(posting, k, v)
+
+
+# ---------------------------------------------------------------------------
+# 2단계: 구독자별 정형 조건 — LLM 0번
+# ---------------------------------------------------------------------------
+
+def prefs_reason(posting, subscriber):
+    """마이페이지 정형 조건에 어긋나면 제외 사유를, 맞거나 판단할 수 없으면 '' 를 돌려준다.
+
+    공고 쪽 값이 비어 있으면(분석 전·실패·공고에 없음) 그 조건은 통과시킨다 — 놓치는 것보다 한 건 더 받는 쪽.
+    """
+    families = subscriber.pref_job_families or []
+    if families and posting.job_family and posting.job_family not in families:
+        return f'희망 직군 아님({posting.get_job_family_display()})'
+    years = subscriber.pref_career_years
+    if years is not None and posting.career_min is not None and posting.career_min > years:
+        return f'경력 {posting.career_min}년 이상 요구(내 경력 {years}년)'
+    employments = subscriber.pref_employment_types or []
+    if employments and posting.employment_type and posting.employment_type not in employments:
+        return f'희망 고용 형태 아님({posting.get_employment_type_display()})'
+    return ''
+
+
+# ---------------------------------------------------------------------------
+# 3단계: 개인화 판정 — 필요한 사람만
+# ---------------------------------------------------------------------------
+
+def judge_mode(subscriber):
+    """이 사람의 개인화 LLM 판정을 무엇으로 돌릴지.
+
+    'owner' 운영자(settings.LLM_OWNER_SLACK_IDS) — 운영자 구독(게이트웨이)
+    'byok'  Gemini 키를 등록한 외부 사용자 — 그 사람 키
+    'none'  판정 안 함(필터를 껐거나 게이트웨이가 없거나 키가 없음) — 키워드·정형 조건까지만
     """
     if not (subscriber.llm_filter_enabled and llm_client.is_configured()):
-        return [(p, '') for p in postings]
+        return 'none'
+    if subscriber.slack_user_id in getattr(settings, 'LLM_OWNER_SLACK_IDS', set()):
+        return 'owner'
+    return 'byok' if subscriber.gemini_key_last4 else 'none'
 
-    crawler.fetch_posting_details(postings, save=not dry_run)
 
+def _screen(subscriber, postings, dry_run=False):
+    """2·3단계를 거쳐 실제로 보낼 [(posting, reason), ...] 를 돌려준다. 제외한 것은 Notification 에 'filtered' 로 남긴다.
+
+    판정 실패 처리(놓치지 않는 쪽):
+    - 게이트웨이 꺼짐·운영자 한도 소진 → 남은 공고도 판정 없이 보낸다(circuit)
+    - 시간 초과 → 한 번은 다음 공고를 시도, 연달아 MAX_CONSECUTIVE_TIMEOUTS 번이면 멈춘다
+    - 외부 사용자 키 문제(byok_*) → 그 사람만 판정을 멈추고 보낸다. 운영자 구독으로 대신 돌리지 않는다
+    """
+    mode = judge_mode(subscriber)
     keywords = subscriber.keyword_list()
-    filter_prompt = subscriber.filter_prompt or ''
-    to_send = []
-    filtered = []
-    circuit_open = False
+    to_send, filtered = [], []
+    circuit_reason = ''        # 판정을 멈춘 이유. 비어 있지 않으면 남은 공고는 판정 없이 보낸다
     consecutive_timeouts = 0
 
     for posting in postings:
-        if circuit_open:
-            to_send.append((posting, 'LLM 미판정(게이트웨이 중단 폴백)'))
+        reason = prefs_reason(posting, subscriber)
+        if reason:
+            filtered.append((posting, 'filtered', reason))
+            continue
+        if mode == 'none':
+            to_send.append((posting, ''))
+            continue
+        if circuit_reason:
+            to_send.append((posting, circuit_reason))
+            continue
+        if dry_run:
+            to_send.append((posting, '(dry-run) LLM 판정 생략'))
             continue
 
         try:
-            verdict = llm_client.evaluate_posting(posting, keywords, filter_prompt=filter_prompt)
+            verdict = llm_client.evaluate_posting(
+                posting, keywords, filter_prompt=subscriber.filter_prompt or '',
+                byok_user=subscriber.slack_user_id if mode == 'byok' else None)
         except llm_client.LlmGatewayError as exc:
             # 원문(소켓 경로·errno 등)은 로그에만 남기고, 구독자가 보는 판정 사유에는 짧은 분류만 넣는다.
-            logger.warning(
-                'LLM 판정 실패(%s), 1차 키워드 매칭으로 발송합니다 (subscriber=%s, posting=%s): %s',
-                exc.error_code or '?', subscriber.slack_user_id, posting.pk, exc,
-            )
-            if exc.error_code in CIRCUIT_BREAK_CODES:
-                # 데몬이 꺼졌거나 한도를 다 썼다 — 남은 공고도 똑같이 실패하므로 더 부르지 않는다.
-                circuit_open = True
+            logger.warning('LLM 판정 실패(%s), 키워드·조건만으로 발송합니다 (subscriber=%s, posting=%s): %s',
+                           exc.error_code or '?', subscriber.slack_user_id, posting.pk, exc)
+            fallback = f'LLM 미판정(폴백): {FALLBACK_REASONS.get(exc.error_code, "판정 오류")}'
+            if exc.error_code in CIRCUIT_BREAK_CODES or exc.error_code in BYOK_STOP_CODES:
+                circuit_reason = fallback
             elif exc.error_code == 'timeout':
-                # 느린 건 일시적일 수 있어 한 번은 다음 공고를 계속 시도한다.
-                # 연달아 느리면 건마다 100초씩 기다리게 되므로 그때 끊는다.
                 consecutive_timeouts += 1
                 if consecutive_timeouts >= MAX_CONSECUTIVE_TIMEOUTS:
-                    circuit_open = True
-            to_send.append((posting, f'LLM 미판정(폴백): {FALLBACK_REASONS.get(exc.error_code, "판정 오류")}'))
+                    circuit_reason = fallback
+            to_send.append((posting, fallback))
             continue
 
         consecutive_timeouts = 0
-
-        if not dry_run:
+        if not posting.llm_summary:            # 공통 분석이 못 채웠을 때만(판정 요약으로 덮어쓰지 않는다)
             _save_posting_llm_fields(posting, verdict['summary'], verdict['tech_stack'])
-        else:
-            if verdict['summary']:
-                posting.llm_summary = _fit_field(JobPosting, 'llm_summary', verdict['summary'])
-            if verdict['tech_stack']:
-                posting.llm_stack = _fit_field(JobPosting, 'llm_stack', verdict['tech_stack'])
-
         if verdict['match']:
             to_send.append((posting, verdict['reason']))
         else:
-            if dry_run:
-                logger.info('[dry-run][LLM 제외] %s | %s — %s', subscriber.slack_user_id, posting, verdict['reason'])
-            else:
-                logger.info('[LLM 제외] %s | %s — %s', subscriber.slack_user_id, posting, verdict['reason'])
-                filtered.append((posting, 'filtered', verdict['reason']))
+            logger.info('[LLM 제외] %s | %s — %s', subscriber.slack_user_id, posting, verdict['reason'])
+            filtered.append((posting, 'filtered', verdict['reason']))
 
-    if filtered and not dry_run:
-        _record_notifications(subscriber, filtered)
+    if filtered:
+        if dry_run:
+            for posting, _, reason in filtered:
+                logger.info('[dry-run][제외] %s | %s — %s', subscriber.slack_user_id, posting, reason)
+        else:
+            _record_notifications(subscriber, filtered)
     return to_send
 
 
-def notify_subscriber(subscriber, client=None, dry_run=False, seed=False):
+def notify_subscriber(subscriber, client=None, dry_run=False, seed=False, postings=None):
     """한 구독자에게 신규 공고를 보낸다. 보낸 건수를 돌려준다.
 
+    postings 를 주면(notify_all) 그 목록을 쓰고 공통 분석도 이미 끝났다고 본다.
+    안 주면 이 사람 몫을 직접 구하고 분석까지 한다(한 사람만 처리할 때).
     seed=True 면 전송 없이 '보낸 것으로' 기록만 한다. 최초 도입 시
     기존 공고 수백 건이 한꺼번에 날아가는 것을 막는 용도.
     """
-    postings = list(pending_postings(subscriber))
+    if postings is None:
+        postings = list(pending_postings(subscriber))
+        if postings and not seed:
+            analyze_postings(postings, dry_run=dry_run)
     if not postings:
         return 0
 
@@ -227,7 +344,7 @@ def notify_subscriber(subscriber, client=None, dry_run=False, seed=False):
         _record_notifications(subscriber, [(p, 'sent', '초기 시드') for p in postings])
         return 0
 
-    approved = _filter_postings_with_llm(subscriber, postings, dry_run=dry_run)
+    approved = _screen(subscriber, postings, dry_run=dry_run)
     if not approved:
         return 0
 
@@ -260,11 +377,22 @@ def notify_subscriber(subscriber, client=None, dry_run=False, seed=False):
 
 
 def notify_all(dry_run=False, seed=False):
-    """알림이 켜진 모든 구독자를 처리하고 요약을 돌려준다."""
+    """알림이 켜진 모든 구독자를 처리하고 {슬랙 ID: 보낸 수} 요약을 돌려준다.
+
+    1. 사람마다 대기 공고를 구하되, 같은 공고는 같은 Python 객체를 쓰게 모은다(by_pk)
+    2. 모인 공고 전체를 공통 분석 한 번 — 공고 N 건에 LLM N 번(사람 수 M 과 무관)
+    3. 사람마다 정형 조건 → 필요하면 개인화 판정 → 발송
+    """
     client = None if (dry_run or seed) else _client()
+    subscribers = list(Subscriber.objects.filter(notify_enabled=True).prefetch_related('keywords'))
+    by_pk = {}
+    pending = {s.pk: [by_pk.setdefault(p.pk, p) for p in pending_postings(s)] for s in subscribers}
+    if not seed:
+        analyze_postings(list(by_pk.values()), dry_run=dry_run)
+
     summary = {}
-    for subscriber in Subscriber.objects.filter(notify_enabled=True).prefetch_related('keywords'):
-        count = notify_subscriber(subscriber, client=client, dry_run=dry_run, seed=seed)
+    for subscriber in subscribers:
+        count = notify_subscriber(subscriber, client=client, dry_run=dry_run, seed=seed, postings=pending[subscriber.pk])
         if count:
             summary[subscriber.slack_user_id] = count
     return summary

@@ -50,29 +50,29 @@ def is_socket_ready():
     return bool(path) and os.path.exists(path)
 
 
-def evaluate_posting(posting, keywords, filter_prompt='', timeout=DEFAULT_SOCKET_TIMEOUT):
-    """공고 1건을 호스트 게이트웨이(kind='job_filter')에 보내 판정 결과를 받는다.
-
-    반환 형태:
-        {'match': bool, 'summary': str, 'tech_stack': str, 'reason': str, 'model': str}
-    """
-    path = socket_path()
-    if not path:
-        raise LlmGatewayError('LLM_GATEWAY_SOCKET 이 설정되지 않았습니다', error_code='not_configured')
-
+def _posting_fields(posting):
+    """게이트웨이에 보내는 공고 칸(분석·판정 공통). 상세 본문은 6000자까지만."""
     meta = f'{posting.meta_label} {posting.meta}'.strip() if posting.meta else ''
     jd_text = (posting.jd_text or '').strip()
-    payload = {
-        'kind': 'job_filter',
+    return {
         'company': posting.company.name,
         'title': posting.title,
         'meta': meta,
         'url': posting.url,
         'has_detail': bool(jd_text),
         'jd_text': jd_text[:6000],
-        'keywords': list(keywords),
-        'filter_prompt': (filter_prompt or '')[:1000],
     }
+
+
+def _request(payload, timeout=DEFAULT_SOCKET_TIMEOUT):
+    """게이트웨이에 JSON 한 줄을 보내고 응답 dict 를 받는다. ok 가 아니면 LlmGatewayError(error_code 포함).
+
+    연결 단계는 CONNECT_TIMEOUT 으로 짧게 따로 잡아 "데몬 꺼짐(socket_error)"을 빨리 알아채고,
+    응답 대기 중 시간 초과(timeout)와 끊김(socket_error)을 구분한다.
+    """
+    path = socket_path()
+    if not path:
+        raise LlmGatewayError('LLM_GATEWAY_SOCKET 이 설정되지 않았습니다', error_code='not_configured')
 
     chunks = []
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
@@ -103,17 +103,28 @@ def evaluate_posting(posting, keywords, filter_prompt='', timeout=DEFAULT_SOCKET
     raw = b''.join(chunks).splitlines()
     if not raw:
         raise LlmGatewayError('게이트웨이가 빈 응답을 돌려줬습니다', error_code='empty_response')
-
     try:
         resp = json.loads(raw[0].decode('utf-8'))
     except ValueError as exc:
         raise LlmGatewayError('게이트웨이 응답 JSON 파싱 실패', error_code='bad_json') from exc
-
     if not isinstance(resp, dict) or not resp.get('ok'):
         err = resp.get('error', '알 수 없는 게이트웨이 오류') if isinstance(resp, dict) else '응답 형식 오류'
         code = resp.get('error_code', '') if isinstance(resp, dict) else ''
         raise LlmGatewayError(err, error_code=code)
+    return resp
 
+
+def evaluate_posting(posting, keywords, filter_prompt='', timeout=DEFAULT_SOCKET_TIMEOUT, byok_user=None):
+    """공고 1건을 구독자 조건으로 판정한다(kind='job_filter').
+
+    byok_user(슬랙 ID)를 주면 게이트웨이가 그 사람이 등록한 Gemini 키로, 없으면 운영자 구독으로 판정한다.
+    반환: {'match': bool, 'summary': str, 'tech_stack': str, 'reason': str, 'model': str}
+    """
+    payload = {'kind': 'job_filter', **_posting_fields(posting), 'keywords': list(keywords),
+               'filter_prompt': (filter_prompt or '')[:1000]}
+    if byok_user:
+        payload['byok_user'] = byok_user
+    resp = _request(payload, timeout)
     return {
         'match': bool(resp.get('match')),
         'summary': str(resp.get('summary') or '').strip(),
@@ -121,3 +132,28 @@ def evaluate_posting(posting, keywords, filter_prompt='', timeout=DEFAULT_SOCKET
         'reason': str(resp.get('reason') or '').strip(),
         'model': str(resp.get('model') or '').strip(),
     }
+
+
+def extract_posting(posting, timeout=DEFAULT_SOCKET_TIMEOUT):
+    """공고 공통 분석(kind='job_extract', 공고당 1번). 운영자 구독으로 돈다.
+
+    반환: {'job_family', 'career_min', 'career_max', 'employment_type', 'tech_stack', 'summary', 'model'}
+    """
+    resp = _request({'kind': 'job_extract', **_posting_fields(posting)}, timeout)
+    return {k: resp.get(k) for k in ('job_family', 'career_min', 'career_max', 'employment_type',
+                                     'tech_stack', 'summary', 'model')}
+
+
+def byok_set(slack_user_id, api_key):
+    """외부 사용자 Gemini 키를 게이트웨이에 맡긴다. 게이트웨이가 키로 모델 목록을 불러 확인한다.
+
+    반환: {'last4': '끝 4자리', 'model': '고른 모델'}. 키가 틀리면 error_code='byok_invalid'.
+    키는 이 함수의 인자로만 지나가고 크롤러 DB·로그에는 남기지 않는다.
+    """
+    resp = _request({'kind': 'byok_set', 'slack_user_id': slack_user_id, 'api_key': api_key}, timeout=40.0)
+    return {'last4': str(resp.get('last4') or ''), 'model': str(resp.get('model') or '')}
+
+
+def byok_delete(slack_user_id):
+    """게이트웨이에 맡긴 키를 지운다."""
+    _request({'kind': 'byok_delete', 'slack_user_id': slack_user_id}, timeout=10.0)

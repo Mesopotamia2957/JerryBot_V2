@@ -277,6 +277,13 @@ class SubscriberTests(TestCase):
         self.assertEqual(subscriber.display_name, '재열')
 
 
+def legacy(subscriber):
+    """가입 시각 제한(notify_from)이 없는, 이 기능 전부터 쓰던 구독자로 만든다. 공고를 먼저 만들고 구독자를 만드는 테스트용."""
+    Subscriber.objects.filter(pk=subscriber.pk).update(notify_from=None)
+    subscriber.notify_from = None
+    return subscriber
+
+
 class NotificationTests(TestCase):
     """알림 발송 규칙.
 
@@ -290,6 +297,7 @@ class NotificationTests(TestCase):
             row('iOS 개발자', 'https://ex.com/2'),
         ])
         self.subscriber, _ = services.get_or_create_subscriber('U1', channel_id='D1')
+        legacy(self.subscriber)
         services.add_keywords(self.subscriber, ['백엔드'])
 
     def test_only_matching_postings_are_pending(self):
@@ -737,6 +745,7 @@ class AdminFlagSourceTests(TestCase):
             self.assertTrue(webauth.current_is_admin(rf.get('/api/jobs/me/', HTTP_X_USER_ADMIN='true')))
 
 
+@override_settings(LLM_OWNER_SLACK_IDS={'U1'})
 class LlmFilteringTests(TestCase):
     """2차 호스트 LLM 게이트웨이(Unix 소켓) 판정·요약 및 DB 기록 검증."""
 
@@ -747,6 +756,7 @@ class LlmFilteringTests(TestCase):
             row('IDC Server 장비 점검 기사', 'https://ex.com/jobs/2', meta='경력'),
         ])
         self.subscriber, _ = services.get_or_create_subscriber('U1', channel_id='D1')
+        legacy(self.subscriber)
         self.subscriber.filter_prompt = '소프트웨어 백엔드 개발만, 물리 장비 관리 제외'
         self.subscriber.save(update_fields=['filter_prompt'])
         services.add_keywords(self.subscriber, ['백엔드', 'server'])
@@ -767,13 +777,20 @@ class LlmFilteringTests(TestCase):
             srv.listen(4)
 
             def serve():
-                for _ in range(2):
+                for _ in range(4):
                     conn, _ = srv.accept()
                     with conn:
                         line = conn.makefile('r', encoding='utf-8').readline()
                         req = json.loads(line)
                         received_payloads.append(req)
-                        if 'IDC' in req['title']:
+                        if req['kind'] == 'job_extract':      # 공고 공통 분석(공고당 1번)
+                            backend = 'IDC' not in req['title']
+                            resp = {'ok': True, 'job_family': 'backend' if backend else 'other',
+                                    'career_min': 3 if backend else None, 'career_max': None,
+                                    'employment_type': 'fulltime',
+                                    'summary': '대규모 백엔드 API 서버 설계 및 개발' if backend else 'IDC 물리 랙 장비 점검',
+                                    'tech_stack': 'Kotlin, Spring Boot' if backend else '', 'model': 'claude/sonnet'}
+                        elif 'IDC' in req['title']:
                             resp = {
                                 'ok': True,
                                 'match': False,
@@ -786,8 +803,8 @@ class LlmFilteringTests(TestCase):
                             resp = {
                                 'ok': True,
                                 'match': True,
-                                'summary': '대규모 백엔드 API 서버 설계 및 개발',
-                                'tech_stack': 'Kotlin, Spring Boot',
+                                'summary': '(판정 요약 — 공통 분석 요약을 덮어쓰지 않아야 한다)',
+                                'tech_stack': '',
                                 'reason': '백엔드 경력 조건 일치',
                                 'model': 'claude/sonnet',
                             }
@@ -804,8 +821,8 @@ class LlmFilteringTests(TestCase):
             t.join(timeout=3)
 
         self.assertEqual(sent, 1)
-        self.assertEqual(len(received_payloads), 2)
-        self.assertTrue(all(p['kind'] == 'job_filter' for p in received_payloads))
+        self.assertEqual(len(received_payloads), 4)
+        self.assertEqual(sorted(p['kind'] for p in received_payloads), ['job_extract'] * 2 + ['job_filter'] * 2)
         self.assertEqual(len(client.messages), 1)
         dm_text = client.messages[0]['text']
         self.assertIn('백엔드 서버 개발자', dm_text)
@@ -821,6 +838,8 @@ class LlmFilteringTests(TestCase):
         passed_posting = JobPosting.objects.get(title='백엔드 서버 개발자')
         self.assertEqual(passed_posting.llm_summary, '대규모 백엔드 API 서버 설계 및 개발')
         self.assertEqual(passed_posting.llm_stack, 'Kotlin, Spring Boot')
+        self.assertEqual((passed_posting.job_family, passed_posting.career_min, passed_posting.analysis_state),
+                         ('backend', 3, 'done'))
 
     def test_all_filtered_sends_no_slack_message(self):
         client = _FakeSlack()
@@ -1096,6 +1115,7 @@ class LlmClientErrorCodeTests(TestCase):
             srv.close()
 
 
+@override_settings(LLM_OWNER_SLACK_IDS={'U1'})
 class LlmFallbackPolicyTests(TestCase):
     """느림(timeout)은 한 번은 넘어가고, 연달아 느리거나 연결이 안 되면 남은 공고는 부르지 않는다."""
 
@@ -1107,6 +1127,7 @@ class LlmFallbackPolicyTests(TestCase):
             row('백엔드 개발자 C', 'https://ex.com/jobs/3'),
         ])
         self.subscriber, _ = services.get_or_create_subscriber('U1', channel_id='D1')
+        legacy(self.subscriber)
         services.add_keywords(self.subscriber, ['백엔드'])
         self.ok = {'match': True, 'summary': '', 'tech_stack': '', 'reason': '조건 부합', 'model': 'claude/sonnet'}
 
@@ -1133,7 +1154,7 @@ class LlmFallbackPolicyTests(TestCase):
         slow = LlmGatewayError('게이트웨이 응답 시간 초과(100초)', error_code='timeout')
         sent, calls, reasons = self._run([slow, slow, self.ok])
         self.assertEqual((sent, calls), (3, 2))
-        self.assertIn('LLM 미판정(게이트웨이 중단 폴백)', reasons)
+        self.assertEqual(reasons.count('LLM 미판정(폴백): 응답 시간 초과'), 3)   # 멈춘 뒤 남은 공고도 같은 사유
 
     def test_socket_error_stops_immediately_and_hides_raw_error(self):
         from .llm_client import LlmGatewayError
@@ -1144,3 +1165,153 @@ class LlmFallbackPolicyTests(TestCase):
         self.assertEqual((sent, calls), (3, 1))
         self.assertIn('LLM 미판정(폴백): 게이트웨이 연결 안 됨', reasons)
         self.assertFalse(any('/run-llm' in r or 'Errno' in r for r in reasons))
+
+
+@override_settings(LLM_GATEWAY_SOCKET='/tmp/fake.sock', LLM_OWNER_SLACK_IDS={'UOWNER'})
+class ExternalUserPipelineTests(TestCase):
+    """외부 사용자를 받기 위한 알림 구조(개발문서 50): 가입 이후 공고만 · 공고당 1번 분석 · 정형 조건 · 판정 방식."""
+
+    EXTRACT = {'job_family': 'backend', 'career_min': 5, 'career_max': None, 'employment_type': 'fulltime',
+               'tech_stack': 'Go', 'summary': '결제 API', 'model': 'claude/sonnet'}
+
+    def setUp(self):
+        self.company = Company.objects.create(code='naver', name='네이버', career_url='https://ex.com/list')
+        services.store_postings(self.company, [row('백엔드 개발자', 'https://ex.com/jobs/1'),
+                                               row('백엔드 QA', 'https://ex.com/jobs/2')])
+        self.owner = legacy(services.get_or_create_subscriber('UOWNER')[0])
+        self.guest = legacy(services.get_or_create_subscriber('UGUEST')[0])
+        for sub in (self.owner, self.guest):
+            services.add_keywords(sub, ['백엔드'])
+
+    def _run(self, extract=None, judge=None, dry_run=False):
+        """notify_all 을 가짜 게이트웨이로 돌리고 (보낸 수 요약, 분석 mock, 판정 mock) 를 돌려준다."""
+        def fake_extract(posting, timeout=None):
+            return extract(posting) if callable(extract) else dict(extract or self.EXTRACT)
+        ok = {'match': True, 'summary': '', 'tech_stack': '', 'reason': '조건 부합', 'model': 'm'}
+        with patch('Crawling_App.notifications._client', return_value=_FakeSlack()), \
+             patch('Crawling_App.crawler.fetch_posting_details', return_value=0) as fetch, \
+             patch('Crawling_App.llm_client.extract_posting', side_effect=fake_extract) as ex, \
+             patch('Crawling_App.llm_client.evaluate_posting', side_effect=judge or (lambda *a, **k: ok)) as ev:
+            summary = notifications.notify_all(dry_run=dry_run)
+        self.fetch_calls = fetch.call_args_list
+        return summary, ex, ev
+
+    def test_new_subscriber_only_gets_postings_after_signup(self):
+        newbie, created = services.get_or_create_subscriber('UNEW')
+        self.assertTrue(created and newbie.notify_from is not None)
+        services.add_keywords(newbie, ['백엔드'])
+        self.assertEqual(notifications.pending_postings(newbie).count(), 0)       # 가입 전 공고는 안 보낸다
+        services.store_postings(self.company, [row('백엔드 신규', 'https://ex.com/jobs/9')])
+        self.assertEqual([p.title for p in notifications.pending_postings(newbie)], ['백엔드 신규'])
+
+    def test_each_posting_analyzed_once_regardless_of_subscribers(self):
+        summary, ex, _ = self._run()
+        self.assertEqual(ex.call_count, 2)                     # 공고 2건 × 구독자 2명이어도 분석은 2번
+        self.assertEqual(len(self.fetch_calls), 1)             # 상세 페이지 수집도 한 번에
+        self.assertEqual(summary, {'UOWNER': 2, 'UGUEST': 2})
+        self.assertTrue(all(p.analysis_state == 'done' for p in JobPosting.objects.all()))
+
+    def test_structured_prefs_filter_without_llm(self):
+        qa = dict(self.EXTRACT, job_family='qa', career_min=0)
+        self.guest.pref_job_families = ['backend']
+        self.guest.pref_career_years = 2
+        self.guest.save()
+        summary, _, ev = self._run(extract=lambda p: qa if 'QA' in p.title else dict(self.EXTRACT))
+        reasons = dict(Notification.objects.filter(subscriber=self.guest, decision='filtered')
+                       .values_list('posting__title', 'reason'))
+        self.assertEqual(reasons, {'백엔드 QA': '희망 직군 아님(QA·테스트)', '백엔드 개발자': '경력 5년 이상 요구(내 경력 2년)'})
+        self.assertNotIn('UGUEST', summary)
+        self.assertTrue(all(c.kwargs.get('byok_user') is None for c in ev.call_args_list))  # 손님은 키가 없어 판정 안 함
+
+    def test_unknown_analysis_passes_prefs(self):
+        self.guest.pref_job_families = ['backend']
+        self.guest.save()
+        blank = {'job_family': '', 'career_min': None, 'career_max': None, 'employment_type': '', 'tech_stack': '', 'summary': ''}
+        summary, _, _ = self._run(extract=blank)
+        self.assertEqual(summary.get('UGUEST'), 2)              # 분석이 비면 놓치지 않는 쪽
+
+    def test_judge_modes_owner_byok_none(self):
+        self.assertEqual(notifications.judge_mode(self.owner), 'owner')
+        self.assertEqual(notifications.judge_mode(self.guest), 'none')
+        self.guest.gemini_key_last4 = 'WXYZ'
+        self.guest.save()
+        self.assertEqual(notifications.judge_mode(self.guest), 'byok')
+        _, _, ev = self._run()
+        users = sorted(str(c.kwargs.get('byok_user')) for c in ev.call_args_list)
+        self.assertEqual(users, ['None', 'None', 'UGUEST', 'UGUEST'])   # 운영자는 구독, 손님은 자기 키
+
+    def test_byok_key_problem_stops_only_that_user(self):
+        from .llm_client import LlmGatewayError
+        self.guest.gemini_key_last4 = 'WXYZ'
+        self.guest.save()
+
+        def judge(posting, keywords, filter_prompt='', byok_user=None, **kw):
+            if byok_user:
+                raise LlmGatewayError('Gemini API 400', error_code='byok_invalid')
+            return {'match': True, 'summary': '', 'tech_stack': '', 'reason': '조건 부합', 'model': 'm'}
+        summary, _, ev = self._run(judge=judge)
+        self.assertEqual(summary, {'UOWNER': 2, 'UGUEST': 2})            # 판정 실패여도 알림은 간다
+        self.assertEqual(sum(1 for c in ev.call_args_list if c.kwargs.get('byok_user')), 1)   # 첫 건 뒤 멈춤
+        reasons = set(Notification.objects.filter(subscriber=self.guest).values_list('reason', flat=True))
+        self.assertEqual(reasons, {'LLM 미판정(폴백): 내 Gemini 키가 거절됨 — 마이페이지에서 다시 등록'})
+
+    def test_dry_run_calls_no_llm(self):
+        _, ex, ev = self._run(dry_run=True)
+        self.assertEqual((ex.call_count, ev.call_count), (0, 0))
+        self.assertEqual(Notification.objects.count(), 0)
+
+
+@override_settings(LLM_GATEWAY_SOCKET='/tmp/fake.sock')
+class MyPageApiTests(TestCase):
+    """마이페이지 API: 정형 조건 저장·검증, Gemini 키 등록(게이트웨이에만 맡김)·삭제."""
+
+    def _auth(self):
+        """슬랙 로그인 쿠키 확인을 건너뛰고 'UME' 로 로그인한 것으로 본다."""
+        from . import webauth
+        return patch.object(webauth, 'current_slack_user_id', return_value='UME')
+
+    def test_prefs_validation_and_save(self):
+        with self._auth():
+            self.assertEqual(self.client.put('/api/jobs/prefs/', {'jobFamilies': ['astronaut']},
+                                             content_type='application/json').status_code, 400)
+            self.assertEqual(self.client.put('/api/jobs/prefs/', {'careerYears': 99},
+                                             content_type='application/json').status_code, 400)
+            ok = self.client.put('/api/jobs/prefs/', {'jobFamilies': ['backend', 'devops'], 'careerYears': 4,
+                                                      'employmentTypes': ['fulltime']}, content_type='application/json')
+            self.assertEqual(ok.status_code, 200)
+            me = self.client.get('/api/jobs/me/').json()
+        self.assertEqual(me['prefs'], {'jobFamilies': ['backend', 'devops'], 'careerYears': 4, 'employmentTypes': ['fulltime']})
+        self.assertEqual(me['judgeMode'], 'none')
+        self.assertIn({'value': 'backend', 'label': '백엔드'}, me['choices']['jobFamilies'])
+
+    def test_gemini_key_goes_to_gateway_only(self):
+        key = 'AIzaTESTKEY_0123456789abcdefWXYZ'
+        with self._auth(), patch('Crawling_App.llm_client.byok_set',
+                                 return_value={'last4': 'WXYZ', 'model': 'gemini-4.1-flash'}) as setk:
+            r = self.client.post('/api/jobs/gemini-key/', {'apiKey': key}, content_type='application/json')
+        self.assertEqual(r.status_code, 200)
+        setk.assert_called_once_with('UME', key)
+        sub = Subscriber.objects.get(slack_user_id='UME')
+        self.assertEqual((sub.gemini_key_last4, sub.gemini_model), ('WXYZ', 'gemini-4.1-flash'))
+        self.assertNotIn(key, r.content.decode())
+        self.assertFalse(any(key in str(v) for v in Subscriber.objects.filter(pk=sub.pk).values()[0].values()))
+        with self._auth():
+            self.assertEqual(self.client.get('/api/jobs/me/').json()['judgeMode'], 'byok')
+
+    def test_invalid_key_is_rejected_with_plain_message(self):
+        from .llm_client import LlmGatewayError
+        with self._auth(), patch('Crawling_App.llm_client.byok_set',
+                                 side_effect=LlmGatewayError('Gemini API 400', error_code='byok_invalid')):
+            r = self.client.post('/api/jobs/gemini-key/', {'apiKey': 'AIza-wrong'}, content_type='application/json')
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('AI Studio', r.json()['detail'])
+        self.assertEqual(Subscriber.objects.get(slack_user_id='UME').gemini_key_last4, '')
+
+    def test_delete_key(self):
+        services.get_or_create_subscriber('UME')
+        Subscriber.objects.filter(slack_user_id='UME').update(gemini_key_last4='WXYZ', gemini_model='m')
+        with self._auth(), patch('Crawling_App.llm_client.byok_delete') as d:
+            r = self.client.delete('/api/jobs/gemini-key/')
+        self.assertEqual(r.status_code, 200)
+        d.assert_called_once_with('UME')
+        self.assertEqual(Subscriber.objects.get(slack_user_id='UME').gemini_key_last4, '')

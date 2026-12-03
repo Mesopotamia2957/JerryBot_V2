@@ -14,8 +14,10 @@ from rest_framework import status
 from rest_framework.decorators import api_view, authentication_classes
 from rest_framework.response import Response
 
-from . import llm_client, services, webauth
-from .models import Company, JobPosting, Keyword, Notification, Subscriber
+from django.utils import timezone
+
+from . import llm_client, notifications, services, webauth
+from .models import EMPLOYMENT_TYPES, JOB_FAMILIES, Company, JobPosting, Keyword, Notification, Subscriber
 from .serializers import CompanySerializer, JobPostingSerializer, SubscriberSerializer
 from .sites import SITES, get_spec
 
@@ -277,17 +279,110 @@ def _crawl_request_row(r):
 @authentication_classes([])  # Caddy basic_auth 헤더와 안 겹치게. 위 설명 참고
 @require_web_login
 def web_me(request, subscriber):
-    """로그인한 사람 정보. 프론트가 화면을 그리기 전에 한 번 부른다."""
+    """로그인한 사람 정보와 마이페이지에 필요한 값 전부. 프론트가 화면을 그리기 전에 한 번 부른다."""
+    mode = notifications.judge_mode(subscriber)
     return Response({
         "slackUserId": subscriber.slack_user_id,
         "displayName": subscriber.display_name,
         "notifyEnabled": subscriber.notify_enabled,
+        "notifyFrom": subscriber.notify_from.isoformat() if subscriber.notify_from else None,
+        "keywords": subscriber.keyword_list(),
+        # 정형 조건(LLM 없이 거름)
+        "prefs": {
+            "jobFamilies": subscriber.pref_job_families or [],
+            "careerYears": subscriber.pref_career_years,
+            "employmentTypes": subscriber.pref_employment_types or [],
+        },
+        "choices": {
+            "jobFamilies": [{"value": k, "label": v} for k, v in JOB_FAMILIES],
+            "employmentTypes": [{"value": k, "label": v} for k, v in EMPLOYMENT_TYPES],
+        },
+        # 개인화 판정: owner(운영자 구독) / byok(내 Gemini 키) / none(판정 안 함)
         "llmFilterEnabled": subscriber.llm_filter_enabled,
         "filterPrompt": subscriber.filter_prompt,
         "llmGatewayConfigured": llm_client.is_configured(),
-        "keywords": subscriber.keyword_list(),
+        "isOwner": subscriber.slack_user_id in getattr(settings, "LLM_OWNER_SLACK_IDS", set()),
+        "judgeMode": mode,
+        "geminiKey": {
+            "registered": bool(subscriber.gemini_key_last4),
+            "last4": subscriber.gemini_key_last4,
+            "model": subscriber.gemini_model,
+            "checkedAt": subscriber.gemini_key_checked_at.isoformat() if subscriber.gemini_key_checked_at else None,
+        },
         "isAdmin": webauth.current_is_admin(request),
     })
+
+
+@api_view(["PUT"])
+@authentication_classes([])
+@require_web_login
+def web_prefs(request, subscriber):
+    """정형 조건 저장. 본문: {"jobFamilies": ["backend"], "careerYears": 5, "employmentTypes": ["fulltime"]}
+
+    모르는 값은 400. careerYears 는 0~40 정수 또는 null(경력 조건을 보지 않음).
+    """
+    families = {k for k, _ in JOB_FAMILIES}
+    employments = {k for k, _ in EMPLOYMENT_TYPES}
+    jf = request.data.get("jobFamilies") or []
+    et = request.data.get("employmentTypes") or []
+    years = request.data.get("careerYears")
+    if not isinstance(jf, list) or any(x not in families for x in jf):
+        return Response({"detail": "희망 직군 값이 올바르지 않습니다."}, status=status.HTTP_400_BAD_REQUEST)
+    if not isinstance(et, list) or any(x not in employments for x in et):
+        return Response({"detail": "고용 형태 값이 올바르지 않습니다."}, status=status.HTTP_400_BAD_REQUEST)
+    if years is not None and (isinstance(years, bool) or not isinstance(years, int) or not 0 <= years <= 40):
+        return Response({"detail": "경력은 0~40 사이 정수로 입력해 주세요(신입은 0)."}, status=status.HTTP_400_BAD_REQUEST)
+    subscriber.pref_job_families = sorted(set(jf))
+    subscriber.pref_employment_types = sorted(set(et))
+    subscriber.pref_career_years = years
+    subscriber.save(update_fields=["pref_job_families", "pref_employment_types", "pref_career_years"])
+    return Response({"prefs": {"jobFamilies": subscriber.pref_job_families, "careerYears": years,
+                               "employmentTypes": subscriber.pref_employment_types}})
+
+
+@api_view(["POST", "DELETE"])
+@authentication_classes([])
+@require_web_login
+def web_gemini_key(request, subscriber):
+    """내 Gemini API 키 등록·교체(POST {"apiKey": "..."})·삭제(DELETE).
+
+    키는 이 요청에서 바로 호스트 게이트웨이로 넘기고(llm_client.byok_set) 여기에는 끝 4자리·모델·확인 시각만 남긴다.
+    게이트웨이가 그 키로 모델 목록을 불러 보는 것으로 유효성을 확인한다. 응답·로그에 키를 담지 않는다.
+    """
+    if request.method == "DELETE":
+        try:
+            llm_client.byok_delete(subscriber.slack_user_id)
+        except llm_client.LlmGatewayError as exc:
+            return Response({"detail": f"키를 지우지 못했습니다({exc.error_code or '게이트웨이 오류'}). 잠시 뒤 다시 시도해 주세요."},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        subscriber.gemini_key_last4 = ""
+        subscriber.gemini_model = ""
+        subscriber.gemini_key_checked_at = None
+        subscriber.save(update_fields=["gemini_key_last4", "gemini_model", "gemini_key_checked_at"])
+        return Response({"geminiKey": {"registered": False, "last4": "", "model": "", "checkedAt": None}})
+
+    api_key = str(request.data.get("apiKey") or "").strip()
+    if not api_key:
+        return Response({"detail": "API 키를 붙여넣어 주세요."}, status=status.HTTP_400_BAD_REQUEST)
+    if not llm_client.is_configured():
+        return Response({"detail": "이 서버에서는 키 판정을 쓸 수 없습니다."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+    try:
+        r = llm_client.byok_set(subscriber.slack_user_id, api_key)
+    except llm_client.LlmGatewayError as exc:
+        messages = {
+            "byok_invalid": "키가 거절됐습니다. AI Studio 에서 받은 키를 그대로 붙여넣었는지 확인해 주세요.",
+            "byok_quota": "이 키의 사용 한도를 넘었습니다. 잠시 뒤 다시 시도해 주세요.",
+            "byok_unavailable": "서버에 키 보관 설정이 없어 지금은 등록할 수 없습니다.",
+        }
+        code = status.HTTP_400_BAD_REQUEST if exc.error_code == "byok_invalid" else status.HTTP_503_SERVICE_UNAVAILABLE
+        return Response({"detail": messages.get(exc.error_code, "키를 확인하지 못했습니다. 잠시 뒤 다시 시도해 주세요.")},
+                        status=code)
+    subscriber.gemini_key_last4 = r["last4"][:4]
+    subscriber.gemini_model = r["model"][:80]
+    subscriber.gemini_key_checked_at = timezone.now()
+    subscriber.save(update_fields=["gemini_key_last4", "gemini_model", "gemini_key_checked_at"])
+    return Response({"geminiKey": {"registered": True, "last4": subscriber.gemini_key_last4, "model": subscriber.gemini_model,
+                                   "checkedAt": subscriber.gemini_key_checked_at.isoformat()}})
 
 
 @api_view(["GET", "POST", "DELETE"])

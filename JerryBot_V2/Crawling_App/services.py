@@ -178,7 +178,9 @@ def get_or_create_subscriber(slack_user_id, channel_id='', display_name=''):
     '처음 쓰는 사람인지'를 호출하는 쪽이 신경 쓰지 않아도 되게 하는 게 목적이다.
     channel_id·display_name 은 값이 있을 때만 갱신한다 — 빈 값으로 기존 정보를 덮지 않기 위해.
     """
-    subscriber, created = Subscriber.objects.get_or_create(slack_user_id=slack_user_id)
+    # 새 구독자는 가입 순간부터의 공고만 알린다(notify_from). 안 정하면 첫 알림에 지금 열린 공고가 전부 몰려온다.
+    subscriber, created = Subscriber.objects.get_or_create(slack_user_id=slack_user_id,
+                                                            defaults={'notify_from': timezone.now()})
     changed = False
     if channel_id and subscriber.slack_channel_id != channel_id:
         subscriber.slack_channel_id = channel_id

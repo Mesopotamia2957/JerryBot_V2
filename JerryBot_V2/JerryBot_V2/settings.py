@@ -169,6 +169,11 @@ CHROMEDRIVER = config('CHROMEDRIVER', default='')
 # 비워두면 1차 키워드 매칭만으로 동작하고, 지정하면 상세 JD 수집 + 2차 LLM 맥락 판정·요약이 켜진다.
 LLM_GATEWAY_SOCKET = config('LLM_GATEWAY_SOCKET', default='')
 
+# 운영자(내) 슬랙 사용자 ID, 쉼표로 여러 개. 이 사람들의 개인화 판정은 운영자 구독(게이트웨이)으로 돌고,
+# 나머지 외부 사용자는 마이페이지에서 등록한 자기 Gemini 키가 있을 때만 개인화 판정을 받는다(개발문서 50).
+# 공개 저장소라 값은 서버 .env 에만 둔다.
+LLM_OWNER_SLACK_IDS = {x.strip() for x in config('LLM_OWNER_SLACK_IDS', default='').split(',') if x.strip()}
+
 REST_FRAMEWORK = {
     'DEFAULT_RENDERER_CLASSES': [
         'rest_framework.renderers.JSONRenderer',
