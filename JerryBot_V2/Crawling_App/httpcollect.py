@@ -78,7 +78,7 @@ def _ymd(v):
 def collect_naver_style(spec):
     """/rcrt/loadJobList.do 를 10건씩 넘기며 모두 받는다. meta 는 카드와 같은 '시작일 ~ 마감일'."""
     base = '{0.scheme}://{0.netloc}'.format(urllib.parse.urlsplit(spec.url))
-    rows, first, total = [], 0, None
+    rows, first, total = [], 0, None   # first = 지금까지 받은 원본 건수(다음 요청의 시작 위치)
     for _ in range(MAX_PAGES):
         raw = _get(f'{base}/rcrt/loadJobList.do?firstIndex={first}',
                    {'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json'})
@@ -99,6 +99,9 @@ def collect_naver_style(spec):
         first += len(items)
         if not items or first >= total:
             break
+    # 다 받았는지 확인: 서버가 알려 준 전체 건수보다 적으면 일부만 받은 것 → 실패로 보고 크롬으로 넘긴다
+    if total is not None and first < total:
+        raise HttpCollectError(f'{spec.code} 목록을 다 받지 못했습니다({first}/{total}건)')
     return rows
 
 
@@ -115,6 +118,7 @@ def collect_greeting(spec):
     상세 주소는 카드와 같은 '/ko/o/{openingId}', meta 는 카드 아래 줄과 같은 직무(occupation) 이름들.
     """
     html = _get(spec.url)
+    cards = html.count('data-testid="공고_아이템"')   # 서버가 미리 그린 공고 카드 수(완결성 확인용)
     m = _NEXT_DATA_RE.search(html)
     try:
         queries = json.loads(m.group(1))['props']['pageProps']['dehydratedState']['queries']
@@ -123,6 +127,10 @@ def collect_greeting(spec):
         raise HttpCollectError(f'{spec.code} 페이지에 공고 JSON(openings)이 없습니다') from exc
     if not isinstance(openings, list):
         raise HttpCollectError(f'{spec.code} openings 가 목록이 아닙니다')
+    # JSON 에는 전체 건수·다음 쪽 정보가 없다. 대신 같은 페이지에 그려진 카드 수와 맞는지 본다
+    # (공고가 많아 일부만 심어 주는 회사라면 여기서 어긋나 크롬으로 넘어간다)
+    if cards != len(openings):
+        raise HttpCollectError(f'{spec.code} 화면 카드 {cards}건과 JSON {len(openings)}건이 다릅니다')
     rows = []
     for o in openings:
         title = str(o.get('title') or '').strip()
@@ -197,10 +205,18 @@ class _DaangnParser(HTMLParser):
 
 def collect_daangn(spec):
     """서버가 그린 /jobs/ 페이지 한 장에서 공고 카드를 모두 읽는다."""
+    html = _get(spec.url)
     parser = _DaangnParser()
-    parser.feed(_get(spec.url))
+    parser.feed(html)
     if not parser.cards:
         raise HttpCollectError(f'{spec.code} 페이지에서 공고 카드를 찾지 못했습니다')
+    # 페이지 스스로 적어 둔 'N개의 공고'(data-job-count)와 보이는 카드 수가 같아야 다 받은 것
+    m = re.search(r'data-job-count[^>]*>\s*(\d+)\s*<', html)
+    visible = sum(1 for c in parser.cards if not c['hidden'])
+    if not m:
+        raise HttpCollectError(f'{spec.code} 전체 공고 수(data-job-count)를 찾지 못했습니다')
+    if int(m.group(1)) != visible:
+        raise HttpCollectError(f"{spec.code} 페이지가 말한 {m.group(1)}건과 카드 {visible}건이 다릅니다")
     rows = []
     for c in parser.cards:
         title = '\n'.join(c['parts'])

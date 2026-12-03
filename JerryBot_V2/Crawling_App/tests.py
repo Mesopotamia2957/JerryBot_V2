@@ -1552,6 +1552,14 @@ class HttpCollectTests(TestCase):
                                    'has_link': True, 'meta': '2026.11.23 ~ 2026.12.31', 'meta_label': '마감'})
         self.assertEqual(rows[-1]['meta'], '상시모집')
 
+    def test_naver_style_partial_list_raises(self):
+        from . import httpcollect
+        short = [{'annoId': i, 'annoSubject': f'공고 {i}', 'staYmd': '20261101', 'endYmd': '20261231'} for i in range(10)]
+        pages = iter([self._naver_page(short, 25), self._naver_page([], 25)])   # 서버는 25건이라는데 10건 뒤 빈 쪽
+        with patch.object(httpcollect, '_get', side_effect=lambda *a, **k: next(pages)), \
+             self.assertRaisesRegex(httpcollect.HttpCollectError, '10/25'):
+            httpcollect.collect(get_spec('naver'))
+
     def test_naver_style_broken_json_raises(self):
         from . import httpcollect
         with patch.object(httpcollect, '_get', return_value='<html>점검 중</html>'), \
@@ -1569,7 +1577,8 @@ class HttpCollectTests(TestCase):
                 {'openingId': 28796, 'title': '✈️ Talent Pool', 'openingJobPosition': None},
             ]}},
         ]}}}}
-        html = f'<html><script id="__NEXT_DATA__" type="application/json">{json.dumps(data, ensure_ascii=False)}</script></html>'
+        nd = f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(data, ensure_ascii=False)}</script>'
+        html = '<html>' + '<a data-testid="공고_아이템"></a>' * 2 + nd + '</html>'   # 서버가 그린 카드 2개 = JSON 2건
         with patch.object(httpcollect, '_get', return_value=html):
             rows = httpcollect.collect(get_spec('doodlin'))
         self.assertEqual([(r['title'], r['url'], r['meta']) for r in rows], [
@@ -1579,18 +1588,25 @@ class HttpCollectTests(TestCase):
         with patch.object(httpcollect, '_get', return_value='<html>no data</html>'), \
              self.assertRaises(httpcollect.HttpCollectError):
             httpcollect.collect(get_spec('ssg'))
+        partial = '<html>' + '<a data-testid="공고_아이템"></a>' * 5 + nd + '</html>'   # 카드 5개인데 JSON 2건 = 일부만 심음
+        with patch.object(httpcollect, '_get', return_value=partial), \
+             self.assertRaisesRegex(httpcollect.HttpCollectError, '카드 5건'):
+            httpcollect.collect(get_spec('doodlin'))
 
     def test_daangn_parses_cards_like_browser_text(self):
         from . import httpcollect
         card = ('<li data-job-card data-department-slugs="{slug}"{hidden}><a href="/jobs/role/{id}/"><h3>'
                 '<span><span aria-hidden></span>{a}</span> <span>{b}</span> <span>D - 3</span></h3>'
                 '<ul><li>당근</li><li>인턴</li></ul></a></li>')
-        html = ('<ul data-job-list>' + card.format(slug='software-engineer', hidden='', id=1, a='2027 인턴십', b='Backend - 나의당근')
+        html = ('<span data-job-count>1</span><ul data-job-list>' + card.format(slug='software-engineer', hidden='', id=1, a='2027 인턴십', b='Backend - 나의당근')
                 + card.format(slug='design', hidden=' hidden', id=2, a='숨은 공고', b='-') + '</ul>')
         with patch.object(httpcollect, '_get', return_value=html):
             rows = httpcollect.collect(get_spec('daangn'))
         self.assertEqual(rows, [{'title': '2027 인턴십\nBackend - 나의당근\nD - 3', 'url': 'https://careers.daangn.com/jobs/role/1/',
                                  'has_link': True, 'meta': 'software-engineer', 'meta_label': '직군'}])   # hidden 카드는 빠진다
+        with patch.object(httpcollect, '_get', return_value=html.replace('data-job-count>1<', 'data-job-count>3<')), \
+             self.assertRaisesRegex(httpcollect.HttpCollectError, '3건과 카드 1건'):
+            httpcollect.collect(get_spec('daangn'))                         # 페이지는 3건이라는데 카드 1개
 
     def test_crawl_uses_http_and_falls_back_to_browser_on_failure(self):
         from selenium.common.exceptions import WebDriverException
