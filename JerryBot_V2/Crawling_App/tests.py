@@ -553,6 +553,7 @@ class AdminOpsTests(TestCase):
         self.assertEqual(data['companies'][0]['open_count'], 1)
         self.assertEqual(data['companies'][0]['state'], 'ok')
         self.assertEqual(data['subscribers'][0]['keywords'], ['백엔드'])
+        self.assertIn('socket_ready', data['llm_gateway'])
 
     def test_admin_changelists_render(self):
         services.sync_companies()

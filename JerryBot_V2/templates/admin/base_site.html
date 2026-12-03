@@ -1,7 +1,8 @@
 {% extends "admin/base.html" %}
 {% load i18n static jerry_admin %}
 {% comment %} Django admin 을 다른 서비스 화면(포털·자금관리·볼트)과 같은 결로 맞춘다. settings.TEMPLATES DIRS('templates/')가 이 파일을 먼저 찾는다.
-   배치는 자금관리와 같다: 가운데 1240px 안에 [서비스 메뉴 알약] → [로그인 줄] → [큰 제목] → [화면 탭 알약] → 내용.
+   배치는 자금관리와 같다: 가운데 1240px 안에 [로그인 줄] → [큰 제목] → [화면 탭 알약] → 내용.
+   서비스 메뉴(홈·자금관리·공고·볼트·설정)는 화면 하단 공통 메뉴다 — 포털의 /ui/nav.js 를 불러 그린다(크롤러 관리는 '설정' 아래).
    Django 의 흰 상단 막대·왼쪽 앱 목록(enable_nav_sidebar=False, admin.py)은 쓰지 않는다. {% endcomment %}
 
 {% block title %}{% if subtitle %}{{ subtitle }} | {% endif %}{{ title }} | 크롤러 관리{% endblock %}
@@ -15,18 +16,11 @@
 <link rel="stylesheet" href="{% static 'admin/css/responsive.css' %}">
 {% if LANGUAGE_BIDI %}<link rel="stylesheet" href="{% static 'admin/css/responsive_rtl.css' %}">{% endif %}
 {% comment %}changelists.css · forms.css · responsive.css 보다 뒤에 실려야 모바일 기본 규칙에 덮이지 않는다. ?v= 는 캐시 무효화용.{% endcomment %}
-<link rel="stylesheet" href="{% static 'admin-theme.css' %}?v=5">
+<link rel="stylesheet" href="{% static 'admin-theme.css' %}?v=6">
 {% endblock %}
 
 {% block header %}
 <header class="jerry-head">
-  <nav class="jerry-nav" aria-label="서비스 메뉴">
-    <a href="/">홈</a>
-    <a href="/money/">자금관리</a>
-    <a href="/vault/">볼트</a>
-    <a class="active" href="/admin/">크롤러</a>
-    <a href="/api/admin">데이터</a>
-  </nav>
   {% if has_permission %}
   <p class="jerry-user">{% firstof user.get_short_name user.get_username %} 로그인 중 · <a href="/login" id="jerry-logout">로그아웃</a></p>
   {% comment %}로그아웃은 포털과 같게 사이트(슬랙) 로그인을 끊고 /login 으로 보낸다. Django 세션도 같이 끊는다 —
@@ -46,6 +40,7 @@
 {% endblock %}
 
 {% block footer %}{{ block.super }}
+<script src="/ui/nav.js" defer></script>
 <script>
   (function () {
     var activeTab = document.querySelector('.jerry-tabs a.active');

@@ -222,6 +222,8 @@ def portal_status(request):
             'filtered_notifications': Notification.objects.filter(decision='filtered').count(),
         },
         'last_notification_at': last_notification,
+        # 설정 화면(포털 /settings)의 서비스 상태 칸. 소켓은 호스트 llm-gatewayd 가 만든다(파일이 있으면 떠 있는 것).
+        'llm_gateway': {'configured': llm_client.is_configured(), 'socket_ready': llm_client.is_socket_ready()},
     })
 
 

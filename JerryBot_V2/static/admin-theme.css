@@ -108,8 +108,8 @@ body {
 #footer { padding: 0; }
 .theme-toggle { display: none !important; }
 
-/* ── 상단 알약 메뉴 & 하위 탭 (스크롤바 트랙 숨김) ──────────────── */
-.jerry-nav, .jerry-tabs {
+/* ── 하위 탭 알약 (스크롤바 트랙 숨김). 서비스 메뉴는 하단 공통 메뉴(/ui/nav.js) ── */
+.jerry-tabs {
   display: flex;
   gap: 4px;
   width: fit-content;
@@ -122,13 +122,11 @@ body {
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
-.jerry-nav::-webkit-scrollbar,
 .jerry-tabs::-webkit-scrollbar { display: none; }
 
-.jerry-nav { margin-bottom: 1rem; }
-.jerry-nav a, .jerry-tabs a,
-.jerry-nav a:link, .jerry-tabs a:link,
-.jerry-nav a:visited, .jerry-tabs a:visited {
+.jerry-tabs a,
+.jerry-tabs a:link,
+.jerry-tabs a:visited {
   flex: 0 0 auto;
   padding: .3rem .8rem;
   border-radius: 999px;
@@ -144,12 +142,12 @@ body {
   padding: .38rem .9rem;
   font-size: .88rem;
 }
-.jerry-nav a.active, .jerry-tabs a.active {
+.jerry-tabs a.active {
   background: var(--jerry-card);
   color: var(--jerry-ink);
   box-shadow: 0 1px 3px rgba(0, 0, 0, .12);
 }
-.jerry-nav a:hover, .jerry-tabs a:hover { color: var(--jerry-ink); }
+.jerry-tabs a:hover { color: var(--jerry-ink); }
 
 .jerry-user {
   margin: -.5rem 0 1rem;
@@ -912,7 +910,7 @@ body.login #container {
   background: var(--jerry-card);
   box-shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 12px 40px rgba(0, 0, 0, .08);
 }
-body.login .jerry-nav,
+body.login .jnav,
 body.login .jerry-tabs { display: none; }
 body.login .jerry-title { font-size: 1.45rem; margin-bottom: 1rem; text-align: center; }
 body.login #content { padding: 0; }
