@@ -257,8 +257,10 @@ class Notification(models.Model):
     """이미 처리한 공고(발송 또는 LLM 제외)를 기록해 같은 공고를 두 번 알리거나 재판정하지 않도록 한다."""
 
     DECISION_CHOICES = [
+        ('queued', '발송 대기'),   # 보내기로 정하고 Outbox 에 넣음. 발송 작업이 보내면 'sent' 로 바뀐다
         ('sent', '발송'),
-        ('filtered', 'LLM 제외'),
+        ('filtered', 'LLM 제외'),  # 희망 조건 불일치·AI 판정으로 거름(사유는 reason)
+        ('failed', '발송 실패'),   # Outbox 가 끝내 못 보냄(채널 없음·재시도 초과). 다시 보내지 않는다
     ]
 
     subscriber = models.ForeignKey(Subscriber, on_delete=models.CASCADE, related_name='notifications', verbose_name='받은 사람')
@@ -279,3 +281,35 @@ class Notification(models.Model):
 
     def __str__(self):
         return f'[{self.get_decision_display()}] {self.subscriber} <- {self.posting_id}'
+
+
+class OutboxMessage(models.Model):
+    """보낼 슬랙 메시지 한 통(Outbox 패턴, 개발문서 54).
+
+    알림 파이프라인은 "보내기로 정했다"를 이 표와 Notification('queued')에 **같은 트랜잭션으로** 적기만 하고,
+    실제 전송은 outbox.send_due() 가 따로 한다. 그래서 슬랙이 잠깐 죽거나 호출 제한(429)에 걸려도
+    메시지가 사라지지 않고 지수 백오프로 다시 시도된다. 여러 발송 작업이 동시에 돌아도
+    SELECT ... FOR UPDATE SKIP LOCKED 로 같은 메시지를 두 번 집지 않는다.
+    """
+
+    STATUS_CHOICES = [('pending', '보낼 차례 기다림'), ('sent', '보냄'), ('failed', '실패')]
+
+    subscriber = models.ForeignKey(Subscriber, on_delete=models.CASCADE, related_name='outbox', verbose_name='받는 사람')
+    channel = models.CharField(max_length=50, verbose_name='대화방')          # 넣을 때 정한 DM·채널 ID
+    text = models.TextField(verbose_name='본문')                               # 넣을 때 완성한 슬랙 mrkdwn
+    items = models.JSONField(default=list, verbose_name='공고')               # [[posting_id, 판정 사유], ...]
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='pending', verbose_name='상태')
+    attempts = models.PositiveSmallIntegerField(default=0, verbose_name='시도 횟수')
+    next_attempt_at = models.DateTimeField(default=timezone.now, verbose_name='다음 시도')  # 이 시각이 지나야 집는다
+    last_error = models.CharField(max_length=300, blank=True, default='', verbose_name='마지막 오류')
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='넣은 시각')
+    sent_at = models.DateTimeField(null=True, blank=True, verbose_name='보낸 시각')
+
+    class Meta:
+        ordering = ['id']
+        verbose_name = '발송 대기열'
+        verbose_name_plural = '발송 대기열'
+        indexes = [models.Index(fields=['status', 'next_attempt_at'], name='outbox_due_idx')]  # 발송 작업의 조회
+
+    def __str__(self):
+        return f'#{self.pk} {self.get_status_display()} → {self.subscriber} ({len(self.items)}건)'

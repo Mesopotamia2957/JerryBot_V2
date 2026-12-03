@@ -10,7 +10,7 @@ from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from . import crawler, llm_client
+from . import crawler, llm_client, outbox
 from .models import EMPLOYMENT_TYPES, JOB_FAMILIES, JobPosting, Notification, Subscriber
 
 logger = logging.getLogger(__name__)
@@ -136,11 +136,6 @@ def _record_notifications(subscriber, items):
             )
     except IntegrityError:
         logger.warning('알림 기록 저장 중 충돌이 발생했습니다 (subscriber=%s).', subscriber.slack_user_id)
-
-
-def _mark_sent(subscriber, postings):
-    """전송 완료 기록(하위 호환 헬퍼)."""
-    _record_notifications(subscriber, [(p, 'sent', '') for p in postings])
 
 
 def _save_posting_llm_fields(posting, summary, tech_stack):
@@ -326,7 +321,7 @@ def _screen(subscriber, postings, dry_run=False):
 
 
 def notify_subscriber(subscriber, client=None, dry_run=False, seed=False, postings=None):
-    """한 구독자에게 신규 공고를 보낸다. 보낸 건수를 돌려준다.
+    """한 구독자에게 신규 공고를 보낸다. 발송 대기열에 넣은 공고 수를 돌려준다(보내기는 outbox 가 한다).
 
     postings 를 주면(notify_all) 그 목록을 쓰고 공통 분석도 이미 끝났다고 본다.
     안 주면 이 사람 몫을 직접 구하고 분석까지 한다(한 사람만 처리할 때).
@@ -349,31 +344,23 @@ def notify_subscriber(subscriber, client=None, dry_run=False, seed=False, postin
         return 0
 
     channel = subscriber.slack_channel_id or subscriber.slack_user_id
-    if not dry_run:
-        client = client or _client()
-
-    sent = 0
+    queued = 0
     for start in range(0, len(approved), MAX_ITEMS_PER_MESSAGE):
         chunk = approved[start:start + MAX_ITEMS_PER_MESSAGE]
         chunk_postings = [p for p, _ in chunk]
         header = f'🔔 등록하신 키워드에 맞는 새 공고 {len(chunk_postings)}건이 올라왔어요.'
         text = format_postings(chunk_postings, header)
-
         if dry_run:
             logger.info('[dry-run] %s 에게 보낼 내용:\n%s', subscriber.slack_user_id, text)
-            sent += len(chunk_postings)
-            continue
+        else:
+            # 바로 보내지 않고 대기열에 넣는다. Notification('queued') 도 같은 트랜잭션으로 남는다(outbox.enqueue).
+            outbox.enqueue(subscriber, channel, text, chunk)
+        queued += len(chunk_postings)
 
-        try:
-            client.chat_postMessage(channel=channel, text=text, unfurl_links=False)
-        except Exception:
-            # 한 사람 전송이 실패해도 나머지 구독자 처리는 계속한다.
-            logger.exception('슬랙 전송 실패 (subscriber=%s)', subscriber.slack_user_id)
-            return sent
-        _record_notifications(subscriber, [(p, 'sent', reason) for p, reason in chunk])
-        sent += len(chunk_postings)
-
-    return sent
+    if not dry_run and queued:
+        # 이 사람 몫을 바로 보내 본다. 실패한 것은 대기열에 남아 cron(send_outbox, 5분마다)이 다시 시도한다.
+        outbox.send_due(client, subscriber=subscriber)
+    return queued
 
 
 def notify_all(dry_run=False, seed=False):

@@ -1,3 +1,5 @@
 # supercronic 이 읽는다. 컨테이너 TZ=Asia/Seoul 기준.
 # 평일 09:00, 18:00 크롤링 후 신규 공고 알림 (launchd 설정과 동일)
 0 9,18 * * 1-5 cd /app && python manage.py crawl_jobs --notify
+# 발송 대기열(Outbox) 재시도. 크롤링 직후에도 바로 보내지만, 슬랙 일시 장애·429 로 미뤄 둔 것을 여기서 다시 보낸다(개발문서 54).
+*/5 * * * * cd /app && python manage.py send_outbox

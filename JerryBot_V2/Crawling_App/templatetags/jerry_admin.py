@@ -16,7 +16,7 @@ register = template.Library()
 
 APP_LABEL = 'Crawling_App'
 # 탭·카드 순서. 여기 없는 모델이 새로 생기면 맨 뒤에 붙는다(빠뜨려도 화면에서 사라지지는 않게).
-ORDER = ['Company', 'JobPosting', 'Subscriber', 'Keyword', 'Notification', 'CrawlRequest']
+ORDER = ['Company', 'JobPosting', 'Subscriber', 'Keyword', 'Notification', 'OutboxMessage', 'CrawlRequest']
 
 
 @register.simple_tag

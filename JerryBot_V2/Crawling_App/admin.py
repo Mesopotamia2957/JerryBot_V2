@@ -17,7 +17,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 
-from .models import Company, CrawlRequest, JobPosting, Keyword, Notification, Subscriber
+from .models import Company, CrawlRequest, JobPosting, Keyword, Notification, OutboxMessage, Subscriber
 from .sites import get_spec
 
 admin.site.site_header = '크롤러 관리'
@@ -529,3 +529,49 @@ class CrawlRequestAdmin(JerryModelAdmin):
                                     f'사유는 관리자에게 문의해 주세요.')
         n = queryset.update(status='rejected')
         self.message_user(request, f'{n}건을 반려 처리했습니다.')
+
+
+@admin.register(OutboxMessage)
+class OutboxMessageAdmin(JerryModelAdmin):
+    """발송 대기열. 알림이 안 왔을 때 여기서 상태·마지막 오류를 보고, 실패한 것을 다시 보낼 수 있다."""
+
+    list_display = ['outbox_info', 'status_badge', 'attempts', 'next_attempt_col', 'last_error']
+    list_display_links = None
+    list_filter = ['status']
+    search_fields = ['subscriber__slack_user_id', 'subscriber__display_name', 'last_error']
+    ordering = ['-id']
+    readonly_fields = ['subscriber', 'channel', 'text', 'items', 'status', 'attempts', 'next_attempt_at',
+                       'last_error', 'created_at', 'sent_at']
+    actions = ['retry_now']
+
+    def has_add_permission(self, request):
+        """메시지는 알림 파이프라인만 만든다."""
+        return False
+
+    def get_queryset(self, request):
+        """행마다 받는 사람을 따로 조회하지 않게 붙여 가져온다."""
+        return super().get_queryset(request).select_related('subscriber')
+
+    @admin.display(description='받는 사람', ordering='id')
+    def outbox_info(self, obj):
+        url = reverse('admin:Crawling_App_outboxmessage_change', args=[obj.pk])
+        return format_html('<a class="jerry-row-title" href="{}">#{} {}</a> <span class="jerry-code">공고 {}건</span>',
+                           url, obj.pk, obj.subscriber, len(obj.items))
+
+    @admin.display(description='상태', ordering='status')
+    def status_badge(self, obj):
+        return _pill(obj.get_status_display(), {'sent': 'ok', 'failed': 'warn'}.get(obj.status, 'muted'))
+
+    @admin.display(description='다음 시도', ordering='next_attempt_at')
+    def next_attempt_col(self, obj):
+        return _fmt_dt(obj.next_attempt_at) if obj.status == 'pending' else '-'
+
+    @admin.action(description='지금 다시 보내기(실패·대기 → 대기, 시도 횟수 초기화)')
+    def retry_now(self, request, queryset):
+        """실패했거나 기다리는 메시지를 바로 보낼 차례로 되돌린다. 실제 전송은 다음 send_outbox(5분 안)가 한다."""
+        rows = list(queryset.exclude(status='sent'))
+        for m in rows:
+            Notification.objects.filter(subscriber_id=m.subscriber_id, posting_id__in=[pid for pid, _ in m.items],
+                                        decision='failed').update(decision='queued')
+        n = queryset.exclude(status='sent').update(status='pending', attempts=0, next_attempt_at=timezone.now(), last_error='')
+        self.message_user(request, f'{n}건을 다시 보낼 차례로 돌렸습니다. 5분 안에 보냅니다.')

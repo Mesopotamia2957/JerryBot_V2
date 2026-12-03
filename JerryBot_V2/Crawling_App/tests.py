@@ -8,11 +8,11 @@
 
 from unittest.mock import patch
 
-from django.test import TestCase, override_settings
+from django.test import TestCase, TransactionTestCase, override_settings
 
 from . import notifications, services
 from .crawler import _drop_shared_links, _link_from_attrs, _usable_link
-from .models import Company, CrawlRequest, JobPosting, Notification, Subscriber
+from .models import Company, CrawlRequest, JobPosting, Notification, OutboxMessage, Subscriber
 from .sites import SITES, get_spec
 
 
@@ -347,13 +347,13 @@ class NotificationTests(TestCase):
         self.assertEqual(client.messages[0]['channel'], 'D1')
 
     def test_send_failure_does_not_mark_as_sent(self):
-        """전송이 실패했는데 보낸 것으로 기록하면 그 공고는 영영 안 나간다."""
+        """전송이 실패해도 '보냄'으로 기록하지 않는다 — 발송 대기열에 남아 나중에 다시 보낸다(Outbox)."""
         client = _FakeSlack(fail=True)
-        sent = notifications.notify_subscriber(self.subscriber, client=client)
+        notifications.notify_subscriber(self.subscriber, client=client)
 
-        self.assertEqual(sent, 0)
-        self.assertEqual(Notification.objects.count(), 0)
-        self.assertEqual(notifications.pending_postings(self.subscriber).count(), 1)
+        self.assertEqual(list(Notification.objects.values_list('decision', flat=True)), ['queued'])
+        msg = OutboxMessage.objects.get()
+        self.assertEqual((msg.status, msg.attempts), ('pending', 1))
 
     def test_notify_all_skips_disabled_subscribers(self):
         self.subscriber.notify_enabled = False
@@ -1315,3 +1315,176 @@ class MyPageApiTests(TestCase):
         self.assertEqual(r.status_code, 200)
         d.assert_called_once_with('UME')
         self.assertEqual(Subscriber.objects.get(slack_user_id='UME').gemini_key_last4, '')
+
+
+class _SlackErr(Exception):
+    """슬랙 SDK 의 SlackApiError 흉내: response.get('error') 와 response.headers 를 가진다."""
+
+    class _Resp(dict):
+        def __init__(self, error, headers):
+            super().__init__(ok=False, error=error)
+            self.headers = headers
+
+    def __init__(self, error, retry_after=None):
+        super().__init__(error)
+        self.response = self._Resp(error, {'Retry-After': str(retry_after)} if retry_after else {})
+
+
+class _ScriptedSlack(_FakeSlack):
+    """정해 둔 순서대로 실패·성공하는 슬랙 대역. script 의 항목이 예외면 던지고, None 이면 보낸다."""
+
+    def __init__(self, script):
+        super().__init__()
+        self.script = list(script)
+
+    def chat_postMessage(self, **kwargs):
+        step = self.script.pop(0) if self.script else None
+        if step is not None:
+            raise step
+        self.messages.append(kwargs)
+        return {'ok': True}
+
+
+@override_settings(LLM_OWNER_SLACK_IDS={'UOWNER'})
+class OutboxTests(TestCase):
+    """발송 대기열(개발문서 54): 넣기와 보내기 분리, 지수 백오프, 429, 영구 오류, 포기, 다시 보내기."""
+
+    def setUp(self):
+        from django.utils import timezone
+        from . import outbox
+        self.outbox = outbox
+        self.company = Company.objects.create(code='naver', name='네이버', career_url='https://ex.com')
+        services.store_postings(self.company, [row('백엔드 개발자', 'https://ex.com/1')])
+        self.sub = legacy(services.get_or_create_subscriber('U1', channel_id='D1')[0])
+        services.add_keywords(self.sub, ['백엔드'])
+        self.now = timezone.now()
+        self.clock = [self.now]
+
+    def _send(self, client, advance=0):
+        """advance 초 뒤의 시각으로 send_due 를 부른다(sleep 은 건너뜀)."""
+        from datetime import timedelta
+        self.clock[0] = self.clock[0] + timedelta(seconds=advance)
+        return self.outbox.send_due(client, now_fn=lambda: self.clock[0], sleep=lambda s: None)
+
+    def _queue(self, client):
+        """알림 파이프라인으로 한 통 넣고 바로 보내 본다(notify_subscriber 와 같은 흐름)."""
+        with patch.object(self.outbox, 'send_due', return_value={}):     # 넣기만
+            notifications.notify_subscriber(self.sub, client=client)
+        msg = OutboxMessage.objects.get()
+        self.clock[0] = msg.next_attempt_at        # 시험 시계를 넣은 순간에 맞춘다
+        return msg
+
+    def test_enqueue_writes_outbox_and_queued_history_together(self):
+        msg = self._queue(_FakeSlack())
+        self.assertEqual((msg.status, msg.channel, len(msg.items)), ('pending', 'D1', 1))
+        self.assertEqual(list(Notification.objects.values_list('decision', flat=True)), ['queued'])
+        self.assertEqual(notifications.pending_postings(self.sub).count(), 0)   # 대기 중인 공고를 또 고르지 않는다
+        client = _FakeSlack()
+        self.assertEqual(self._send(client), {'sent': 1, 'retry': 0, 'failed': 0})
+        self.assertIn('백엔드 개발자', client.messages[0]['text'])
+        self.assertEqual(list(Notification.objects.values_list('decision', flat=True)), ['sent'])
+
+    def test_transient_failure_backs_off_then_succeeds(self):
+        self._queue(_FakeSlack())
+        client = _ScriptedSlack([RuntimeError('network'), _SlackErr('internal_error'), None])
+        self.assertEqual(self._send(client)['retry'], 1)
+        msg = OutboxMessage.objects.get()
+        self.assertEqual((msg.attempts, msg.last_error), (1, 'RuntimeError'))
+        self.assertEqual(int((msg.next_attempt_at - self.clock[0]).total_seconds()), 60)       # 1분 뒤
+        self.assertEqual(self._send(client, advance=30), {'sent': 0, 'retry': 0, 'failed': 0})  # 아직 때가 아님
+        self.assertEqual(self._send(client, advance=31)['retry'], 1)
+        msg.refresh_from_db()
+        self.assertEqual(int((msg.next_attempt_at - self.clock[0]).total_seconds()), 120)      # 2분 뒤
+        self.assertEqual(Notification.objects.get().decision, 'queued')
+        self.assertEqual(self._send(client, advance=121)['sent'], 1)
+        self.assertEqual(Notification.objects.get().decision, 'sent')
+
+    def test_rate_limit_respects_retry_after(self):
+        self._queue(_FakeSlack())
+        self._send(_ScriptedSlack([_SlackErr('ratelimited', retry_after=300)]))
+        msg = OutboxMessage.objects.get()
+        self.assertEqual(int((msg.next_attempt_at - self.clock[0]).total_seconds()), 300)       # 백오프(60초)보다 길면 그걸 따른다
+
+    def test_permanent_error_fails_at_once_and_alerts_owner(self):
+        self._queue(_FakeSlack())
+        client = _ScriptedSlack([_SlackErr('channel_not_found'), None])   # 두 번째 호출 = 운영자 경보 DM
+        self.assertEqual(self._send(client), {'sent': 0, 'retry': 0, 'failed': 1})
+        self.assertEqual(OutboxMessage.objects.get().status, 'failed')
+        self.assertEqual(Notification.objects.get().decision, 'failed')
+        self.assertEqual(client.messages[0]['channel'], 'UOWNER')
+        self.assertIn('channel_not_found', client.messages[0]['text'])
+
+    def test_gives_up_after_max_attempts(self):
+        self._queue(_FakeSlack())
+        client = _ScriptedSlack([RuntimeError('down')] * self.outbox.MAX_ATTEMPTS + [None])
+        results = [self._send(client, advance=4000) for _ in range(self.outbox.MAX_ATTEMPTS)]
+        self.assertEqual(results[-1]['failed'], 1)
+        self.assertEqual(OutboxMessage.objects.get().attempts, self.outbox.MAX_ATTEMPTS)
+
+    def test_backoff_schedule(self):
+        self.assertEqual([self.outbox.backoff_seconds(n) for n in range(1, 9)],
+                         [60, 120, 240, 480, 960, 1920, 3600, 3600])
+        self.assertEqual(self.outbox.backoff_seconds(1, retry_after=90), 90)
+
+    def test_admin_retry_now_requeues_failed(self):
+        from django.contrib.admin.sites import site
+        self._queue(_FakeSlack())
+        self._send(_ScriptedSlack([_SlackErr('channel_not_found'), None]))
+        admin = site._registry[OutboxMessage]
+        with patch.object(admin, 'message_user'):
+            admin.retry_now(None, OutboxMessage.objects.all())
+        msg = OutboxMessage.objects.get()
+        self.assertEqual((msg.status, msg.attempts), ('pending', 0))
+        self.assertEqual(Notification.objects.get().decision, 'queued')
+        self.assertEqual(self._send(_FakeSlack(), advance=1)['sent'], 1)
+
+    def test_send_outbox_command(self):
+        from io import StringIO
+        from django.core.management import call_command
+        self._queue(_FakeSlack())
+        out = StringIO()
+        with patch.object(notifications, '_client', return_value=_FakeSlack()):
+            call_command('send_outbox', stdout=out)
+        self.assertIn('발송 1', out.getvalue())
+        out = StringIO()
+        call_command('send_outbox', stdout=out)          # 보낼 게 없으면 조용하다(슬랙 토큰도 안 만든다)
+        self.assertEqual(out.getvalue(), '')
+
+
+class OutboxConcurrencyTests(TransactionTestCase):
+    """발송 작업 둘이 동시에 돌아도 같은 메시지를 두 번 보내지 않는다(SKIP LOCKED). PostgreSQL 에서만 의미가 있다."""
+
+    def test_two_workers_never_double_send(self):
+        import threading
+        from django.db import connection
+        from . import outbox
+        if connection.vendor != 'postgresql':
+            self.skipTest('SKIP LOCKED 는 PostgreSQL 에서만 확인한다(서버 임시 DB 로 돈다)')
+        company = Company.objects.create(code='naver', name='네이버', career_url='https://ex.com')
+        sub = Subscriber.objects.create(slack_user_id='U1')
+        services.store_postings(company, [row(f'백엔드 {i}', f'https://ex.com/{i}') for i in range(30)])
+        for p in JobPosting.objects.all():
+            outbox.enqueue(sub, 'D1', f'공고 {p.pk}', [(p, '')])
+        sent = []
+        lock = threading.Lock()
+
+        class Slow(_FakeSlack):
+            def chat_postMessage(self, **kwargs):
+                with lock:
+                    sent.append(kwargs['text'])
+                return {'ok': True}
+
+        gate = threading.Barrier(2)
+
+        def worker():
+            gate.wait()
+            try:
+                outbox.send_due(Slow(), limit=5, sleep=lambda s: __import__('time').sleep(0.01))
+            finally:
+                connection.close()
+        ts = [threading.Thread(target=worker) for _ in range(2)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        self.assertEqual(len(sent), 30)
+        self.assertEqual(len(set(sent)), 30)                      # 같은 메시지를 두 번 보내지 않았다
+        self.assertEqual(OutboxMessage.objects.filter(status='sent').count(), 30)
