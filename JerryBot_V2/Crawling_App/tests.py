@@ -720,10 +720,11 @@ class CrawlRobustnessTests(TestCase):
 
     def test_chrome_start_failure_is_one_company_failure(self):
         from selenium.common.exceptions import SessionNotCreatedException
+        # 크롬으로만 긁는 기업(카카오)으로 시험한다. 네이버는 경량 수집(HTTP)이 먼저라 크롬까지 안 간다.
         with patch('Crawling_App.crawler.build_driver', side_effect=SessionNotCreatedException('no chrome')):
-            result = services.crawl_company('naver')
+            result = services.crawl_company('kakao')
         self.assertFalse(result['ok'])
-        self.assertFalse(Company.objects.get(code='naver').last_crawl_ok)
+        self.assertFalse(Company.objects.get(code='kakao').last_crawl_ok)
 
     def test_unexpected_store_error_is_one_company_failure(self):
         with patch.object(services, 'crawl', return_value=[row('a', 'https://ex.com/a')]), \
@@ -1521,3 +1522,87 @@ class OutboxConcurrencyTests(TransactionTestCase):
         self.assertEqual(len(sent), 30)
         self.assertEqual(len(set(sent)), 30)                      # 같은 메시지를 두 번 보내지 않았다
         self.assertEqual(OutboxMessage.objects.filter(status='sent').count(), 30)
+
+
+class HttpCollectTests(TestCase):
+    """브라우저 없이 수집하는 경량 수집기(개발문서 55). 실제 사이트 대신 저장해 둔 응답 모양으로 시험한다.
+
+    실제 사이트와 브라우저 결과가 같은지는 서버에서 두 방식을 나란히 돌려 확인했다(6곳 129건, URL·제목·meta 모두 같음).
+    """
+
+    def _naver_page(self, items, total):
+        import json
+        return json.dumps({'result': 'Y', 'totalSize': total, 'list': items}, ensure_ascii=False)
+
+    def test_naver_style_pages_until_total_and_formats_meta(self):
+        from . import httpcollect
+        page1 = [{'annoId': 100 + i, 'annoSubject': f' 공고 {i} ', 'staYmd': '20261123', 'endYmd': '20261231'} for i in range(10)]
+        page2 = [{'annoId': 200, 'annoSubject': '상시 공고', 'staYmd': '20260903', 'endYmd': '29991231'},
+                 {'annoId': None, 'annoSubject': '링크 없음'}]
+        calls = []
+
+        def fake_get(url, headers=None):
+            calls.append(url)
+            return self._naver_page(page1, 12) if url.endswith('firstIndex=0') else self._naver_page(page2, 12)
+        with patch.object(httpcollect, '_get', side_effect=fake_get):
+            rows = httpcollect.collect(get_spec('naver'))
+        self.assertEqual(len(calls), 2)                                     # 10건 + 나머지 → 두 번에 끝
+        self.assertEqual(len(rows), 11)                                     # 링크 없는 1건은 뺀다
+        self.assertEqual(rows[0], {'title': '공고 0', 'url': 'https://recruit.navercorp.com/rcrt/view.do?annoId=100',
+                                   'has_link': True, 'meta': '2026.11.23 ~ 2026.12.31', 'meta_label': '마감'})
+        self.assertEqual(rows[-1]['meta'], '상시모집')
+
+    def test_naver_style_broken_json_raises(self):
+        from . import httpcollect
+        with patch.object(httpcollect, '_get', return_value='<html>점검 중</html>'), \
+             self.assertRaises(httpcollect.HttpCollectError):
+            httpcollect.collect(get_spec('snow'))
+
+    def test_greeting_reads_openings_from_next_data(self):
+        import json
+        from . import httpcollect
+        data = {'props': {'pageProps': {'dehydratedState': {'queries': [
+            {'queryKey': ['publicCareer', 'x'], 'state': {'data': {}}},
+            {'queryKey': ['openings'], 'state': {'data': [
+                {'openingId': 17129, 'title': '[두들린] 인재풀 등록', 'openingJobPosition': {'openingJobPositions': [
+                    {'workspaceOccupation': {'occupation': '인재풀'}}, {'workspaceOccupation': {'occupation': '인재풀'}}]}},
+                {'openingId': 28796, 'title': '✈️ Talent Pool', 'openingJobPosition': None},
+            ]}},
+        ]}}}}
+        html = f'<html><script id="__NEXT_DATA__" type="application/json">{json.dumps(data, ensure_ascii=False)}</script></html>'
+        with patch.object(httpcollect, '_get', return_value=html):
+            rows = httpcollect.collect(get_spec('doodlin'))
+        self.assertEqual([(r['title'], r['url'], r['meta']) for r in rows], [
+            ('[두들린] 인재풀 등록', 'https://www.doodlin.co.kr/ko/o/17129', '인재풀'),     # 같은 직무 이름은 한 번만
+            ('✈️ Talent Pool', 'https://www.doodlin.co.kr/ko/o/28796', ''),
+        ])
+        with patch.object(httpcollect, '_get', return_value='<html>no data</html>'), \
+             self.assertRaises(httpcollect.HttpCollectError):
+            httpcollect.collect(get_spec('ssg'))
+
+    def test_daangn_parses_cards_like_browser_text(self):
+        from . import httpcollect
+        card = ('<li data-job-card data-department-slugs="{slug}"{hidden}><a href="/jobs/role/{id}/"><h3>'
+                '<span><span aria-hidden></span>{a}</span> <span>{b}</span> <span>D - 3</span></h3>'
+                '<ul><li>당근</li><li>인턴</li></ul></a></li>')
+        html = ('<ul data-job-list>' + card.format(slug='software-engineer', hidden='', id=1, a='2027 인턴십', b='Backend - 나의당근')
+                + card.format(slug='design', hidden=' hidden', id=2, a='숨은 공고', b='-') + '</ul>')
+        with patch.object(httpcollect, '_get', return_value=html):
+            rows = httpcollect.collect(get_spec('daangn'))
+        self.assertEqual(rows, [{'title': '2027 인턴십\nBackend - 나의당근\nD - 3', 'url': 'https://careers.daangn.com/jobs/role/1/',
+                                 'has_link': True, 'meta': 'software-engineer', 'meta_label': '직군'}])   # hidden 카드는 빠진다
+
+    def test_crawl_uses_http_and_falls_back_to_browser_on_failure(self):
+        from selenium.common.exceptions import WebDriverException
+        from . import crawler, httpcollect
+        spec = get_spec('daangn')
+        ok_rows = [{'title': 'A', 'url': 'https://careers.daangn.com/jobs/role/1/', 'has_link': True, 'meta': '', 'meta_label': '직군'}]
+        with patch.object(httpcollect, 'collect', return_value=ok_rows), \
+             patch.object(crawler, 'build_driver') as driver:
+            self.assertEqual(crawler.crawl(spec), ok_rows)
+            driver.assert_not_called()                                      # 크롬을 띄우지 않았다
+        with patch.object(httpcollect, 'collect', side_effect=httpcollect.HttpCollectError('구조 바뀜')), \
+             patch.object(crawler, 'build_driver', side_effect=WebDriverException('no chrome')) as driver, \
+             self.assertRaises(crawler.CrawlError):
+            crawler.crawl(spec)                                             # 실패하면 브라우저 수집으로 넘어간다
+        driver.assert_called_once()

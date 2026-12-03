@@ -19,6 +19,7 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
+from . import httpcollect
 from .sites import PREPARE_HOOKS, get_spec
 
 logger = logging.getLogger(__name__)
@@ -263,7 +264,18 @@ def crawl(spec):
     """사이트 하나를 크롤링해 공고 dict 리스트를 돌려준다.
 
     같은 공고가 여러 번 잡히면 링크(없으면 제목) 기준으로 한 번만 남긴다.
+
+    spec.http 가 있으면 먼저 브라우저 없이 수집한다(httpcollect, 개발문서 55). 실패하면 이번 실행만 크롬으로 긁는다
+    — 사이트 구조가 바뀌어도 수집이 멈추지 않게. 그 경우 경고 로그가 남으니 수집기를 고치면 된다.
     """
+    if spec.http:
+        try:
+            rows = httpcollect.collect(spec)
+            logger.info('[%s] 경량 수집(%s) %d건', spec.code, spec.http, len(rows))
+            return _drop_shared_links(rows, spec)
+        except httpcollect.HttpCollectError as exc:
+            logger.warning('[%s] 경량 수집 실패, 이번에는 브라우저로 수집합니다: %s', spec.code, exc)
+
     driver = None
     collected = {}
     try:

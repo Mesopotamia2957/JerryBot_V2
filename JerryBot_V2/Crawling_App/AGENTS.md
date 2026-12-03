@@ -113,6 +113,15 @@ python manage.py check_sites --all      # 중단된 기업까지
 수집 0건이면 `item_selector` 가, 상세 링크 0건이면 `link_selector`/`link_pattern` 이 깨진 것이다.
 목록 URL 자체가 옮겨간 경우도 많으니(SSG·여기어때·당근이 그랬다) 최종 URL 을 먼저 확인할 것.
 
+### 경량 수집기(브라우저 없이, httpcollect.py)
+- `SiteSpec.http` 가 있는 기업(네이버·스노우·그리팅 3곳·당근)은 크롬 대신 HTTP 로 긁는다. 실패하면 그 실행만 크롬으로
+  넘어가고 `경량 수집 실패, 이번에는 브라우저로 수집합니다` 경고가 남는다 — 이 경고가 보이면 수집기를 고칠 때다.
+- **URL 이 브라우저 수집과 한 글자라도 다르면 안 된다.** 공고 식별(fingerprint)이 상세 링크 기준이라, 다르면
+  기존 공고가 전부 '새 공고'가 되어 알림이 다시 나간다. 수집기를 고치거나 새로 붙이면 서버에서 브라우저 결과와
+  나란히 비교한다(개발문서 55 의 parity 방법: 같은 spec 으로 crawl 과 httpcollect.collect 의 url·title·meta 집합 비교).
+- 새 기업을 붙일 때: 페이지가 공고를 데이터로 내려 주는지(목록 JSON, `__NEXT_DATA__`, 서버가 그린 HTML) 먼저 보고,
+  있으면 `COLLECTORS` 에 함수를 더하고 `http=` 를 적는다. 로그인·차단 우회가 필요한 곳은 하지 않는다.
+
 ### Testing Requirements
 
 - 셀레니움 없이 검증 가능한 범위가 넓다. `manage.py shell` 에서 `services.store_postings()` 에

@@ -71,6 +71,9 @@ class SiteSpec:
     max_pages: int = 20
     headless: bool = True
     aliases: tuple = field(default=())  # 슬랙에서 함께 받아줄 이름들
+    # 브라우저 없이 수집하는 경량 수집기 이름(httpcollect.COLLECTORS). 비우면 크롬으로 긁는다.
+    # 경량 수집이 실패하면(사이트 구조 변경 등) 그 실행만 크롬으로 넘어간다(crawler.crawl).
+    http: str = ''
 
     # 사이트가 개편됐거나 접근이 막혀 당분간 못 긁는 경우 False. 정의는 남겨두고 배치에서만 뺀다.
     # 복구되면 True 로 되돌리고 `manage.py check_sites -c <code>` 로 확인할 것.
@@ -140,7 +143,7 @@ GREETING_STYLE = dict(
 
 SITES = [
     SiteSpec(
-        code='naver', name='네이버',
+        code='naver', name='네이버', http='naver_style',
         # 예전에는 ?srchClassCd=1000000 카테고리 필터가 걸려 있어 10건만 수집됐다.
         # 사용자가 키워드로 거르는 구조이므로 수집 단계에서는 전체를 가져온다.
         url='https://recruit.navercorp.com/rcrt/list.do',
@@ -168,13 +171,13 @@ SITES = [
         aliases=('hl클레무브', 'HL클레무브'),
     ),
     SiteSpec(
-        code='snow', name='스노우',
+        code='snow', name='스노우', http='naver_style',
         url='https://recruit.snowcorp.com/rcrt/list.do',
         link_template='https://recruit.snowcorp.com/rcrt/view.do?annoId={}',
         **NAVER_STYLE,
     ),
     SiteSpec(
-        code='gcccompany', name='여기어때',
+        code='gcccompany', name='여기어때', http='greeting',
         # 루트는 소개 페이지로 바뀌었고 공고 목록은 /ko/apply 로 옮겨갔다.
         url='https://gccompany.career.greetinghr.com/ko/apply',
         # 예전에는 '개발·데이터' 직군만 남겼으나, 사용자가 키워드로 거르므로 전체를 수집한다.
@@ -220,14 +223,14 @@ SITES = [
         disabled_reason='도메인 변경 + 봇 차단 페이지',
     ),
     SiteSpec(
-        code='doodlin', name='두들린',
+        code='doodlin', name='두들린', http='greeting',
         url='https://www.doodlin.co.kr/ko/career',
         # 예전에는 'Dev' 체크박스를 눌러 직군을 좁혔으나, 사용자가 키워드로 거르는 구조이므로
         # 수집 단계에서는 전체를 가져온다.
         **GREETING_STYLE,
     ),
     SiteSpec(
-        code='ssg', name='SSG',
+        code='ssg', name='SSG', http='greeting',
         url='https://ssg.career.greetinghr.com/ko/career',
         **GREETING_STYLE,
     ),
@@ -318,7 +321,7 @@ SITES = [
         meta_selector='span.date',
     ),
     SiteSpec(
-        code='daangn', name='당근',
+        code='daangn', name='당근', http='daangn',
         # about.daangn.com/jobs/ 는 careers.daangn.com/jobs/ 로 리다이렉트된다.
         url='https://careers.daangn.com/jobs/',
         # data-job-card 속성은 빌드마다 바뀌지 않는다. 해시 클래스로 되돌리지 말 것.
