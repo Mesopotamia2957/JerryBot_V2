@@ -446,13 +446,13 @@ def web_llm_filter(request, subscriber):
 @authentication_classes([])
 @require_web_login
 def web_decisions(request, subscriber):
-    """내 최근 공고 판정·발송 이력(발송/LLM 제외 사유 확인용). ?decision=filtered | sent"""
+    """내 최근 공고 판정·발송 이력(발송/대기/실패/제외 사유 확인용). ?decision=filtered | sent | queued | failed"""
     qs = (Notification.objects
           .filter(subscriber=subscriber)
           .select_related("posting__company")
           .order_by("-sent_at"))
     decision = request.query_params.get("decision")
-    if decision in ("sent", "filtered"):
+    if decision in ("sent", "filtered", "queued", "failed"):
         qs = qs.filter(decision=decision)
     rows = qs[:40]
     return Response({

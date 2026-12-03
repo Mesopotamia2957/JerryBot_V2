@@ -11,6 +11,8 @@ from Crawling_App import outbox
 
 
 class Command(BaseCommand):
+    """5분 주기 supercronic 작업 진입점. 대기열에 밀린 알림을 꺼내 보내고 처리 건수만 찍는다."""
+
     help = '발송 대기열에서 때가 된 슬랙 알림을 보낸다(재시도 포함).'
 
     def handle(self, *args, **options):

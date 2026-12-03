@@ -874,6 +874,7 @@ class LlmFilteringTests(TestCase):
         self.subscriber.save(update_fields=['llm_filter_enabled'])
         client = _FakeSlack()
         with override_settings(LLM_GATEWAY_SOCKET='/tmp/fake.sock'), \
+             patch('Crawling_App.crawler.fetch_posting_details', return_value=0), \
              patch('Crawling_App.llm_client.evaluate_posting') as eval_mock:
             sent = notifications.notify_subscriber(self.subscriber, client=client)
 
@@ -1449,6 +1450,38 @@ class OutboxTests(TestCase):
         out = StringIO()
         call_command('send_outbox', stdout=out)          # 보낼 게 없으면 조용하다(슬랙 토큰도 안 만든다)
         self.assertEqual(out.getvalue(), '')
+
+    def test_notify_all_flushes_outbox_once_across_subscribers(self):
+        sub2 = legacy(services.get_or_create_subscriber('U2', channel_id='D2')[0])
+        services.add_keywords(sub2, ['백엔드'])
+        client = _FakeSlack()
+        sleeps = []
+        orig_send = self.outbox.send_due
+        with patch.object(notifications, '_client', return_value=client), \
+             patch.object(self.outbox, 'send_due', side_effect=lambda c: orig_send(c, sleep=sleeps.append)) as send_mock:
+            summary = notifications.notify_all(dry_run=False)
+        self.assertEqual(summary, {'U1': 1, 'U2': 1})
+        self.assertEqual(send_mock.call_count, 1)                 # 구독자마다 따로 돌리지 않고 마지막에 한 번만 보낸다
+        self.assertEqual(sleeps, [self.outbox.SEND_GAP])          # 다른 구독자 사이에도 발송 간격(1.1초)이 적용된다
+        self.assertEqual(len(client.messages), 2)
+
+    def test_notification_admin_decision_badges_distinguish_all_states(self):
+        from django.contrib.admin.sites import site
+        admin = site._registry[Notification]
+        p1, p2, p3, p4 = services.store_postings(self.company, [
+            row(f'공고 {i}', f'https://ex.com/b/{i}') for i in range(4)
+        ])[0]
+        cases = [
+            (Notification(subscriber=self.sub, posting=p1, decision='sent'), 'jerry-pill ok', '발송'),
+            (Notification(subscriber=self.sub, posting=p2, decision='queued'), 'jerry-pill run', '발송 대기'),
+            (Notification(subscriber=self.sub, posting=p3, decision='filtered'), 'jerry-pill warn', 'LLM 제외'),
+            (Notification(subscriber=self.sub, posting=p4, decision='failed'), 'jerry-pill bad', '발송 실패'),
+        ]
+        for obj, cls, label in cases:
+            badge = str(admin.decision_badge(obj))
+            self.assertIn(cls, badge)
+            self.assertIn(label, badge)
+
 
 
 class OutboxConcurrencyTests(TransactionTestCase):

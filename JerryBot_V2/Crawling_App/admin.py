@@ -359,11 +359,13 @@ class SubscriberAdmin(JerryModelAdmin):
 
     @admin.action(description='DM 알림 켜기')
     def enable_notify(self, request, queryset):
+        """선택한 구독자들의 슬랙 DM 알림 발송을 다시 켠다(기존 키워드·조건 유지)."""
         n = queryset.update(notify_enabled=True)
         self.message_user(request, f'{n}명의 DM 알림을 켰습니다.')
 
     @admin.action(description='DM 알림 끄기')
     def disable_notify(self, request, queryset):
+        """선택한 구독자들의 슬랙 DM 발송만 멈춘다(등록된 키워드·조건은 지우지 않는다)."""
         n = queryset.update(notify_enabled=False)
         self.message_user(request, f'{n}명의 DM 알림을 껐습니다.')
 
@@ -429,9 +431,14 @@ class NotificationAdmin(JerryModelAdmin):
 
     @admin.display(description='판정', ordering='decision')
     def decision_badge(self, obj):
-        if obj.decision == 'filtered':
-            return _pill('LLM 제외', 'warn')
-        return _pill('발송', 'ok')
+        tones = {
+            'sent': ('발송', 'ok'),
+            'queued': ('발송 대기', 'run'),
+            'filtered': ('LLM 제외', 'warn'),
+            'failed': ('발송 실패', 'bad'),
+        }
+        label, tone = tones.get(obj.decision, (obj.get_decision_display(), 'muted'))
+        return _pill(label, tone)
 
     @admin.display(description='처리 시각', ordering='sent_at')
     def sent_col(self, obj):

@@ -1,11 +1,12 @@
-"""채용공고 크롤러의 도메인 모델 5종.
+"""채용공고 크롤러의 도메인 모델 6종.
 
-    Company      크롤링 대상 기업. 정본은 sites.py 코드이고 이 테이블은 그 사본 + 운영 상태다.
-    JobPosting   수집한 공고 한 건. 사라지면 지우지 않고 is_open=False 로 닫는다.
-    Subscriber   슬랙 사용자 한 명. slack_user_id 가 자금관리(user_mst)와 이어지는 공통 키다.
-    Keyword      구독자별 관심 키워드. 소문자로 정규화해 저장한다.
-    Notification 이미 보낸 공고 기록. 같은 공고를 두 번 알리지 않게 하는 장치.
-    CrawlRequest "이 회사도 크롤링해줘" 요청 게시판.
+    Company       크롤링 대상 기업. 정본은 sites.py 코드이고 이 테이블은 그 사본 + 운영 상태다.
+    JobPosting    수집한 공고 한 건. 사라지면 지우지 않고 is_open=False 로 닫는다.
+    Subscriber    슬랙 사용자 한 명. slack_user_id 가 자금관리(user_mst)와 이어지는 공통 키다.
+    Keyword       구독자별 관심 키워드. 소문자로 정규화해 저장한다.
+    CrawlRequest  "이 회사도 크롤링해줘" 요청 게시판.
+    Notification  공고별 처리 이력(발송 대기·발송·LLM 제외·발송 실패). 같은 공고를 두 번 처리하지 않게 한다.
+    OutboxMessage 실제로 보낼 슬랙 메시지 대기열(Outbox). 실패 시 지수 백오프로 재시도한다.
 
 공고는 지우지 않는 것이 원칙이다. 마감돼도 닫기만 해서 "언제 올라와서 언제 닫혔는지"가 남는다.
 """

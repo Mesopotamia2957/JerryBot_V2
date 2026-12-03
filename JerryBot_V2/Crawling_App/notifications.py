@@ -320,13 +320,14 @@ def _screen(subscriber, postings, dry_run=False):
     return to_send
 
 
-def notify_subscriber(subscriber, client=None, dry_run=False, seed=False, postings=None):
+def notify_subscriber(subscriber, client=None, dry_run=False, seed=False, postings=None, flush=True):
     """한 구독자에게 신규 공고를 보낸다. 발송 대기열에 넣은 공고 수를 돌려준다(보내기는 outbox 가 한다).
 
     postings 를 주면(notify_all) 그 목록을 쓰고 공통 분석도 이미 끝났다고 본다.
     안 주면 이 사람 몫을 직접 구하고 분석까지 한다(한 사람만 처리할 때).
-    seed=True 면 전송 없이 '보낸 것으로' 기록만 한다. 최초 도입 시
-    기존 공고 수백 건이 한꺼번에 날아가는 것을 막는 용도.
+    flush=True 면 적재 직후 이 사람 몫을 바로 발송 시도하고, notify_all 처럼 여러 명을 한꺼번에 돌릴 때는
+    flush=False 로 먼저 모두 적재한 뒤 맨 끝에 한 번만 send_due 를 불러 구독자 간 SEND_GAP(초당 제한)을 지킨다.
+    seed=True 면 전송 없이 '보낸 것으로' 기록만 한다. 최초 도입 시 기존 공고 수백 건이 한꺼번에 날아가는 것을 막는 용도.
     """
     if postings is None:
         postings = list(pending_postings(subscriber))
@@ -357,29 +358,36 @@ def notify_subscriber(subscriber, client=None, dry_run=False, seed=False, postin
             outbox.enqueue(subscriber, channel, text, chunk)
         queued += len(chunk_postings)
 
-    if not dry_run and queued:
-        # 이 사람 몫을 바로 보내 본다. 실패한 것은 대기열에 남아 cron(send_outbox, 5분마다)이 다시 시도한다.
+    if flush and not dry_run and queued:
+        # 단독 호출일 때는 이 사람 몫을 바로 보내 본다. 실패한 것은 대기열에 남아 cron(send_outbox, 5분마다)이 다시 시도한다.
         outbox.send_due(client, subscriber=subscriber)
     return queued
 
 
 def notify_all(dry_run=False, seed=False):
-    """알림이 켜진 모든 구독자를 처리하고 {슬랙 ID: 보낸 수} 요약을 돌려준다.
+    """알림이 켜진 모든 구독자를 처리하고 {슬랙 ID: 대기열 적재 건수} 요약을 돌려준다.
 
-    1. 사람마다 대기 공고를 구하되, 같은 공고는 같은 Python 객체를 쓰게 모은다(by_pk)
+    1. 사람마다 대기 공고를 구하되, 같은 공고는 같은 Python 객체를 쓰게 모은다(by_pk — 분석 결과가 모든 구독자에 즉시 공유됨)
     2. 모인 공고 전체를 공통 분석 한 번 — 공고 N 건에 LLM N 번(사람 수 M 과 무관)
-    3. 사람마다 정형 조건 → 필요하면 개인화 판정 → 발송
+    3. 사람마다 정형 조건 → 필요하면 개인화 판정 → Outbox 적재(flush=False)
+    4. 마지막에 outbox.send_due 한 번으로 묶어 보내 구독자 사이에도 SEND_GAP(429 방지 간격)이 적용되게 한다
     """
     client = None if (dry_run or seed) else _client()
     subscribers = list(Subscriber.objects.filter(notify_enabled=True).prefetch_related('keywords'))
-    by_pk = {}
+    by_pk = {}   # {공고 pk: JobPosting 인스턴스}. 여러 구독자에 겹치는 공고를 객체 하나로 공유한다
     pending = {s.pk: [by_pk.setdefault(p.pk, p) for p in pending_postings(s)] for s in subscribers}
     if not seed:
         analyze_postings(list(by_pk.values()), dry_run=dry_run)
 
     summary = {}
     for subscriber in subscribers:
-        count = notify_subscriber(subscriber, client=client, dry_run=dry_run, seed=seed, postings=pending[subscriber.pk])
+        count = notify_subscriber(
+            subscriber, client=client, dry_run=dry_run, seed=seed,
+            postings=pending[subscriber.pk], flush=False,
+        )
         if count:
             summary[subscriber.slack_user_id] = count
+
+    if summary and not (dry_run or seed):
+        outbox.send_due(client)
     return summary

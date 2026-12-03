@@ -24,7 +24,7 @@ from django.conf import settings
 from django.db import connection, transaction
 from django.utils import timezone
 
-from .models import Notification, OutboxMessage
+from .models import Notification, OutboxMessage, Subscriber
 
 logger = logging.getLogger(__name__)
 
@@ -109,11 +109,11 @@ def _deliver(msg, client, now):
 def send_due(client=None, subscriber=None, limit=BATCH, now_fn=timezone.now, sleep=time.sleep):
     """때가 된(pending 이고 next_attempt_at 이 지난) 메시지를 보내고 {'sent','retry','failed'} 건수를 돌려준다.
 
-    subscriber 를 주면 그 사람 것만(한 사람만 처리하는 notify_subscriber 용).
+    subscriber 를 주면 그 사람 것만(한 사람만 처리하는 notify_subscriber 단독 호출용).
     client 가 없으면 슬랙 클라이언트를 만든다(토큰이 없으면 RuntimeError — 보낼 게 있을 때만).
     """
-    stats = {'sent': 0, 'retry': 0, 'failed': 0}
-    failed_msgs = []
+    stats = {'sent': 0, 'retry': 0, 'failed': 0}   # 이번 호출에서 처리된 결과 집계
+    failed_msgs = []                               # 영구 실패로 확정돼 끝난 뒤 운영자에게 알릴 목록
     while True:
         with transaction.atomic():
             qs = OutboxMessage.objects.filter(status='pending', next_attempt_at__lte=now_fn()).order_by('id')
@@ -129,7 +129,7 @@ def send_due(client=None, subscriber=None, limit=BATCH, now_fn=timezone.now, sle
                 client = _client()
             for i, msg in enumerate(batch):
                 if i:
-                    sleep(SEND_GAP)
+                    sleep(SEND_GAP)   # 연속 발송 시 슬랙 호출 속도 제한(429) 완화
                 result = _deliver(msg, client, now_fn())
                 stats[result] += 1
                 if result == 'failed':
@@ -146,8 +146,15 @@ def _alert_owners(client, msgs):
     owners = sorted(getattr(settings, 'LLM_OWNER_SLACK_IDS', set()))
     if not owners:
         return
-    lines = [f'• 받는 사람 `{m.subscriber.slack_user_id}` · 공고 {len(m.items)}건 · `{m.last_error}` ({m.attempts}번 시도)' for m in msgs]
-    text = '🚨 공고 알림을 끝내 보내지 못했습니다. 관리자 > 발송 대기열에서 확인·다시 보내기 할 수 있어요.\n' + '\n'.join(lines[:20])
+    # OutboxMessage 조회는 행 잠금 단순화를 위해 join 없이 가져오므로, 여기서 구독자 슬랙 ID 를 한 번에 묶어 읽는다(N+1 방지).
+    slack_ids = dict(
+        Subscriber.objects.filter(pk__in={m.subscriber_id for m in msgs}).values_list('id', 'slack_user_id')
+    )
+    lines = [
+        f'• 받는 사람 `{slack_ids.get(m.subscriber_id, m.subscriber_id)}` · 공고 {len(m.items)}건 · `{m.last_error}` ({m.attempts}번 시도)'
+        for m in msgs[:20]
+    ]
+    text = '🚨 공고 알림을 끝내 보내지 못했습니다. 관리자 > 발송 대기열에서 확인·다시 보내기 할 수 있어요.\n' + '\n'.join(lines)
     for owner in owners:
         try:
             client.chat_postMessage(channel=owner, text=text, unfurl_links=False)

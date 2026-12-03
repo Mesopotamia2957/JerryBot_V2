@@ -41,14 +41,17 @@ class TrustedAdminHeaderMiddleware:
     """AuthenticationMiddleware 뒤에 둔다(request.user 와 세션이 필요하다)."""
 
     def __init__(self, get_response):
+        """다음 미들웨어(또는 뷰) 호출 함수를 보관한다."""
         self.get_response = get_response
 
     def __call__(self, request):
+        """TRUST_PROXY_ADMIN_HEADER 가 켜진 서버에서만 요청 전 자동 로그인을 시도한다."""
         if getattr(settings, 'TRUST_PROXY_ADMIN_HEADER', False):
             self._maybe_login(request)
         return self.get_response(request)
 
     def _maybe_login(self, request):
+        """/admin/ 의 GET·HEAD 요청이고 Caddy 관리자 헤더가 유효할 때만 해당 Django 관리자 세션으로 로그인시킨다."""
         if not request.path.startswith(ADMIN_PREFIX) or request.method not in ('GET', 'HEAD'):
             return
         if request.META.get('HTTP_X_USER_ADMIN', '') != 'true':
