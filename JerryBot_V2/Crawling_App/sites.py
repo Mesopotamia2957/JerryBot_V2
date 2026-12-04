@@ -336,6 +336,17 @@ SITES = [
         aliases=('cj올리브영', 'CJ올리브영', '올영'),
         **GREETING_STYLE,
     ),
+    SiteSpec(
+        # 카카오스타일(지그재그). 나인하이어로 만든 채용 사이트라 공고가 페이지 JSON 에 들어 있다(httpcollect.collect_ninehire).
+        # 아래 셀렉터는 경량 수집이 실패했을 때 크롬으로 긁는 데 쓴다. meta 는 카드 첫 태그(직군)만 — HTTP 와 같게.
+        code='kakaostyle', name='카카오스타일', http='ninehire',
+        url='https://career.kakaostyle.com/jobs',
+        item_selector='a[href^="/job_posting/"]',
+        title_selector='h3',
+        meta_selector='span[class*="JobPostingsJobPosting__Tag"]',
+        meta_label='직군',
+        aliases=('지그재그', 'zigzag', 'kakaostyle'),
+    ),
 ]
 
 SITES_BY_CODE = {spec.code: spec for spec in SITES}

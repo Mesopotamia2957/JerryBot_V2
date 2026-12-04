@@ -6,6 +6,7 @@
     - 네이버·스노우: 페이지가 스크롤할 때 부르는 목록 JSON(/rcrt/loadJobList.do)
     - 그리팅(GC컴퍼니·두들린·SSG·올리브영): Next.js 가 페이지에 심어 둔 JSON(__NEXT_DATA__ 의 openings 쿼리)
     - 당근: 서버가 그린 HTML 에 공고 카드가 다 들어 있음
+    - 카카오스타일(나인하이어): Next.js 가 심어 둔 JSON(pageProps.jobPostingsFallback 의 results·count)
   이런 곳은 HTTP 요청 한두 번이면 같은 결과를 얻는다.
 
 같은 결과여야 한다
@@ -230,11 +231,43 @@ def collect_daangn(spec):
     return rows
 
 
+# ---------------------------------------------------------------------------
+# 나인하이어(NineHire) 채용 사이트 — Next.js 가 심어 둔 JSON (카카오스타일)
+# ---------------------------------------------------------------------------
+
+def collect_ninehire(spec):
+    """pageProps.jobPostingsFallback 의 첫 값({count, results})에서 공고를 읽는다.
+
+    상세 주소는 카드와 같은 '/job_posting/{addressKey}', meta 는 카드 첫 태그와 같은 직군(jobGroup.title).
+    count(전체 건수)보다 results 가 적으면 다음 쪽이 있는 것 → 실패로 보고 크롬으로 넘긴다.
+    """
+    html = _get(spec.url)
+    m = _NEXT_DATA_RE.search(html)
+    try:
+        fallback = json.loads(m.group(1))['props']['pageProps']['jobPostingsFallback']
+        page = next(iter(fallback.values()))
+        results, count = page['results'], int(page['count'])
+    except (AttributeError, ValueError, KeyError, TypeError, StopIteration) as exc:
+        raise HttpCollectError(f'{spec.code} 페이지에 공고 JSON(jobPostingsFallback)이 없습니다') from exc
+    if len(results) < count:
+        raise HttpCollectError(f'{spec.code} 한 쪽에 다 오지 않았습니다({len(results)}/{count}건)')
+    rows = []
+    for r in results:
+        # 화면(브라우저)은 연속 공백을 한 칸으로 보여 준다('Product Owner  (…)' → 한 칸). 같게 맞춘다
+        title = ' '.join(str(r.get('externalTitle') or r.get('title') or '').split())
+        if not title or not r.get('addressKey') or r.get('isListExposed') is False:
+            continue
+        group = ((r.get('jobGroup') or {}).get('title') or '').strip()
+        rows.append(_row(spec, title, urllib.parse.urljoin(spec.url, f"/job_posting/{r['addressKey']}"), group))
+    return rows
+
+
 # SiteSpec.http 값 → 수집 함수
 COLLECTORS = {
     'naver_style': collect_naver_style,
     'greeting': collect_greeting,
     'daangn': collect_daangn,
+    'ninehire': collect_ninehire,
 }
 
 

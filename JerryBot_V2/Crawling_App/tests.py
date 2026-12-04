@@ -1613,6 +1613,28 @@ class HttpCollectTests(TestCase):
              self.assertRaisesRegex(httpcollect.HttpCollectError, '3건과 카드 1건'):
             httpcollect.collect(get_spec('daangn'))                         # 페이지는 3건이라는데 카드 1개
 
+    def test_ninehire_reads_fallback_and_checks_count(self):
+        import json
+        from . import httpcollect
+
+        def page(results, count):
+            data = {'props': {'pageProps': {'jobPostingsFallback': {'@"getHomepageJobPostings",page:1': {'count': count, 'results': results}}}}}
+            return f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(data, ensure_ascii=False)}</script>'
+        results = [
+            {'addressKey': 'inyVDwPK', 'title': 'MD (소호패션)', 'externalTitle': 'MD (소호패션)', 'jobGroup': {'title': 'MD'}},
+            {'addressKey': 'abc', 'externalTitle': 'Product Owner  (지그재그서비스)', 'jobGroup': None},
+            {'addressKey': 'hidden', 'title': '숨김', 'isListExposed': False},
+        ]
+        with patch.object(httpcollect, '_get', return_value=page(results, 3)):
+            rows = httpcollect.collect(get_spec('kakaostyle'))
+        self.assertEqual([(r['title'], r['url'], r['meta']) for r in rows], [
+            ('MD (소호패션)', 'https://career.kakaostyle.com/job_posting/inyVDwPK', 'MD'),
+            ('Product Owner (지그재그서비스)', 'https://career.kakaostyle.com/job_posting/abc', ''),   # 연속 공백은 한 칸
+        ])
+        with patch.object(httpcollect, '_get', return_value=page(results[:1], 60)), \
+             self.assertRaisesRegex(httpcollect.HttpCollectError, '1/60'):
+            httpcollect.collect(get_spec('kakaostyle'))                    # 다음 쪽이 있으면 크롬으로
+
     def test_crawl_uses_http_and_falls_back_to_browser_on_failure(self):
         from selenium.common.exceptions import WebDriverException
         from . import crawler, httpcollect
