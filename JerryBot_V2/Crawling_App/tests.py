@@ -403,6 +403,8 @@ class SiteSpecTests(TestCase):
         self.assertEqual(get_spec('hl클레무브').code, 'hl_klemove')
         self.assertEqual(get_spec('올리브영').code, 'oliveyoung')
         self.assertEqual(get_spec('CJ올리브영').code, 'oliveyoung')
+        self.assertEqual(get_spec('토스').code, 'toss')
+        self.assertEqual(get_spec('비바리퍼블리카').code, 'toss')
 
     def test_unknown_returns_none(self):
         self.assertIsNone(get_spec('없는회사'))
@@ -1634,6 +1636,44 @@ class HttpCollectTests(TestCase):
         with patch.object(httpcollect, '_get', return_value=page(results[:1], 60)), \
              self.assertRaisesRegex(httpcollect.HttpCollectError, '1/60'):
             httpcollect.collect(get_spec('kakaostyle'))                    # 다음 쪽이 있으면 크롬으로
+
+    def test_toss_parses_cards_and_verifies_next_data_count(self):
+        import json
+        from . import httpcollect
+        groups = [
+            {'id': 8209047003, 'positions': [{'category': 'engineering'}]},
+            {'id': 4071151003, 'positions': [{'category': 'engineering'}, {'category': 'engineering'}]},
+            {'id': 9999999003, 'positions': [{'category': 'marketing'}]},   # 다른 직군은 engineering 카운트 제외
+        ]
+        data = {'props': {'pageProps': {'dehydratedState': {'queries': [
+            {'queryKey': ['job-listing'], 'state': {'data': {'listing': {'groups': groups}}}},
+        ]}}}}
+        nd = f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(data)}</script>'
+        banner = '<a href="/career/job-detail?job_id=8209047003"><span>상단 배너</span></a>'
+        card1 = (
+            '<a href="/career/job-detail?job_id=8209047003&amp;sub_position_id=8209047003&amp;company=%EB%B1%85%ED%81%AC&amp;job_category=engineering">'
+            '<div data-job-row-box=""><div><div>'
+            '<p>인프라 집중 채용<style data-emotion="css x">.x{color:red}</style><span><span>이벤트</span></span></p>'
+            '<span>인프라<style>.d{}</style><span>·</span>IDC</span>'
+            '</div></div><div><span data-job-row-badges=""><span data-job-row-badge="">뱅크</span></span></div></div></a>'
+        )
+        card2 = (
+            '<a href="/career/job-detail?job_id=4071151003&amp;job_category=engineering">'
+            '<div data-job-row-box=""><div><div><p>Server Developer</p><span>Server·Kotlin·Spring</span></div></div>'
+            '<div><span data-job-row-badges=""><span data-job-row-badge="">토스</span><span data-job-row-badge="">증권</span></span></div></div></a>'
+        )
+        html = f'<html>{banner}{card1}{card2}{nd}</html>'
+        with patch.object(httpcollect, '_get', return_value=html):
+            rows = httpcollect.collect(get_spec('toss'))
+        self.assertEqual(rows, [
+            {'title': '인프라 집중 채용\n이벤트', 'url': 'https://toss.im/career/job-detail?job_id=8209047003',
+             'has_link': True, 'meta': '인프라·IDC 뱅크', 'meta_label': '키워드·계열사'},
+            {'title': 'Server Developer', 'url': 'https://toss.im/career/job-detail?job_id=4071151003',
+             'has_link': True, 'meta': 'Server·Kotlin·Spring 토스 증권', 'meta_label': '키워드·계열사'},
+        ])
+        with patch.object(httpcollect, '_get', return_value=f'<html>{card1}{nd}</html>'), \
+             self.assertRaisesRegex(httpcollect.HttpCollectError, '카드 1건과 JSON 2건'):
+            httpcollect.collect(get_spec('toss'))
 
     def test_crawl_uses_http_and_falls_back_to_browser_on_failure(self):
         from selenium.common.exceptions import WebDriverException

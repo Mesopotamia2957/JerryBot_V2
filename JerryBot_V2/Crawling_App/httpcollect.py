@@ -5,7 +5,7 @@
   그런데 몇몇 채용 페이지는 공고 목록을 이미 데이터로 내려 준다.
     - 네이버·스노우: 페이지가 스크롤할 때 부르는 목록 JSON(/rcrt/loadJobList.do)
     - 그리팅(GC컴퍼니·두들린·SSG·올리브영): Next.js 가 페이지에 심어 둔 JSON(__NEXT_DATA__ 의 openings 쿼리)
-    - 당근: 서버가 그린 HTML 에 공고 카드가 다 들어 있음
+    - 당근·토스: 서버가 그린 HTML 카드 + 페이지 내 전체 건수(data-job-count / __NEXT_DATA__) 검증
     - 카카오스타일(나인하이어): Next.js 가 심어 둔 JSON(pageProps.jobPostingsFallback 의 results·count)
   이런 곳은 HTTP 요청 한두 번이면 같은 결과를 얻는다.
 
@@ -262,12 +262,161 @@ def collect_ninehire(spec):
     return rows
 
 
+# ---------------------------------------------------------------------------
+# 토스 — 서버가 그린 공고 행(data-job-row-box) + __NEXT_DATA__ 건수 검증
+# ---------------------------------------------------------------------------
+
+class _TossParser(HTMLParser):
+    """`a[href*="/career/job-detail"] > div[data-job-row-box]` 카드마다 제목·키워드·계열사 배지를 모은다.
+
+    Emotion SSR 이 태그 중간에 `<style data-emotion=...>` 블록을 끼워 넣으므로 style 안 글자는 건너뛴다.
+    제목 `<p>` 안에 '이벤트' 같은 배지 span 이 붙은 공고는 브라우저(Selenium element.text)와 똑같이 줄바꿈으로 잇는다.
+    """
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.cards = []
+        self._href = None
+        self._in_box = False
+        self._box_depth = 0
+        self._style_depth = 0
+        self._in_p = False
+        self._p_span_depth = 0
+        self._after_p_span = False
+        self._after_p_depth = 0
+        self._in_badge = False
+        self._cur = None
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == 'style':
+            self._style_depth += 1
+            return
+        if tag == 'a' and '/career/job-detail' in (a.get('href') or ''):
+            self._href = a['href']
+            return
+        if self._href and not self._in_box and tag == 'div' and 'data-job-row-box' in a:
+            self._in_box = True
+            self._box_depth = 1
+            self._cur = {
+                'href': self._href,
+                'title_main': '',
+                'title_sub': '',
+                'kw': '',
+                'kw_ready': False,
+                'badges': [],
+            }
+            return
+        if not self._in_box:
+            return
+        if tag == 'div':
+            self._box_depth += 1
+        elif tag == 'p' and not self._cur['title_main']:
+            self._in_p = True
+            self._p_span_depth = 0
+        elif self._in_p and tag == 'span':
+            self._p_span_depth += 1
+        elif self._cur['kw_ready'] and not self._after_p_span and tag == 'span':
+            self._after_p_span = True
+            self._after_p_depth = 1
+            self._cur['kw_ready'] = False
+        elif self._after_p_span and tag == 'span':
+            self._after_p_depth += 1
+        elif tag == 'span' and 'data-job-row-badge' in a:
+            self._in_badge = True
+            self._cur['badges'].append('')
+
+    def handle_endtag(self, tag):
+        if tag == 'style' and self._style_depth > 0:
+            self._style_depth -= 1
+            return
+        if tag == 'a':
+            self._href = None
+        if not self._in_box:
+            return
+        if self._in_p and tag == 'span' and self._p_span_depth > 0:
+            self._p_span_depth -= 1
+        elif self._in_p and tag == 'p':
+            self._in_p = False
+            self._cur['kw_ready'] = True
+        elif self._after_p_span and tag == 'span':
+            self._after_p_depth -= 1
+            if self._after_p_depth == 0:
+                self._after_p_span = False
+        elif self._in_badge and tag == 'span':
+            self._in_badge = False
+        elif tag == 'div':
+            self._box_depth -= 1
+            if self._box_depth == 0:
+                self.cards.append(self._cur)
+                self._in_box = False
+                self._cur = None
+
+    def handle_data(self, data):
+        if not self._in_box or self._style_depth > 0:
+            return
+        if self._in_p:
+            if self._p_span_depth > 0:
+                self._cur['title_sub'] += data
+            else:
+                self._cur['title_main'] += data
+        elif self._after_p_span:
+            self._cur['kw'] += data
+        elif self._in_badge and self._cur['badges']:
+            self._cur['badges'][-1] += data
+
+
+def collect_toss(spec):
+    """서버가 그린 토스 공고 카드(data-job-row-box)를 읽고 __NEXT_DATA__ 그룹 수와 일치하는지 검증한다."""
+    html = _get(spec.url)
+    parser = _TossParser()
+    parser.feed(html)
+    if not parser.cards:
+        raise HttpCollectError(f'{spec.code} 페이지에서 공고 카드(data-job-row-box)를 찾지 못했습니다')
+
+    # __NEXT_DATA__ 안의 job-listing 전체 목록에서 현재 URL 의 직군 필터 건수를 계산해 빠진 카드가 없는지 확인한다
+    m = _NEXT_DATA_RE.search(html)
+    try:
+        queries = json.loads(m.group(1))['props']['pageProps']['dehydratedState']['queries']
+        listing = next(q['state']['data']['listing'] for q in queries if q.get('queryKey') == ['job-listing'])
+        groups = listing['groups']
+    except (AttributeError, ValueError, KeyError, TypeError, StopIteration) as exc:
+        raise HttpCollectError(f'{spec.code} 페이지에 공고 JSON(job-listing)이 없습니다') from exc
+
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(spec.url).query)
+    cat = (qs.get('job_category') or [''])[0].strip()
+    expected = (
+        sum(1 for g in groups if any((p or {}).get('category') == cat for p in (g.get('positions') or [])))
+        if cat else len(groups)
+    )
+    if len(parser.cards) != expected:
+        raise HttpCollectError(f'{spec.code} 화면 카드 {len(parser.cards)}건과 JSON {expected}건이 다릅니다')
+
+    rows = []
+    for c in parser.cards:
+        main_t, sub_t = c['title_main'].strip(), c['title_sub'].strip()
+        title = f'{main_t}\n{sub_t}' if (main_t and sub_t) else main_t
+        if not title or not c['href']:
+            continue
+        if spec.link_pattern and spec.link_template:
+            lm = re.search(spec.link_pattern, c['href'])
+            if not lm:
+                continue
+            url = spec.link_template.format(lm.group(1))
+        else:
+            url = urllib.parse.urljoin(spec.url, c['href'])
+        meta_parts = [x for x in [c['kw'].strip(), *(b.strip() for b in c['badges'])] if x]
+        rows.append(_row(spec, title, url, ' '.join(meta_parts)))
+    return rows
+
+
 # SiteSpec.http 값 → 수집 함수
 COLLECTORS = {
     'naver_style': collect_naver_style,
     'greeting': collect_greeting,
     'daangn': collect_daangn,
     'ninehire': collect_ninehire,
+    'toss': collect_toss,
 }
 
 

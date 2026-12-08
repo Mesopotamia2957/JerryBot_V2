@@ -347,6 +347,22 @@ SITES = [
         meta_label='직군',
         aliases=('지그재그', 'zigzag', 'kakaostyle'),
     ),
+    SiteSpec(
+        code='toss', name='토스', http='toss',
+        # 루트(/career/jobs)는 직군 선택 화면만 그리고 공고 목록(data-job-row-box)을 내려주지 않는다.
+        # 직군 쿼리가 붙어야 목록이 그려지며, 상세 링크의 부가 파라미터(company·sub_position_id)는
+        # 채용 계열사 수 변동에 따라 달라지므로 job_id 만 뽑아 고정 주소로 정규화한다.
+        url='https://toss.im/career/jobs?job_category=engineering',
+        item_selector='a:has(> div[data-job-row-box])',
+        title_selector='div[data-job-row-box] p',
+        meta_selector='div[data-job-row-box] p + span, [data-job-row-badge]',
+        meta_pick='join',
+        meta_label='키워드·계열사',
+        link_pattern=r'job_id=(\d+)',
+        link_template='https://toss.im/career/job-detail?job_id={}',
+        infinite_scroll=False,
+        aliases=('비바리퍼블리카',),
+    ),
 ]
 
 SITES_BY_CODE = {spec.code: spec for spec in SITES}
