@@ -4,6 +4,7 @@
     JobPosting    수집한 공고 한 건. 사라지면 지우지 않고 is_open=False 로 닫는다.
     Subscriber    슬랙 사용자 한 명. slack_user_id 가 자금관리(user_mst)와 이어지는 공통 키다.
     Keyword       구독자별 관심 키워드. 소문자로 정규화해 저장한다.
+    CompanySubscription  구독자가 고른 알림 회사와 회사별 알림 시작 시각.
     CrawlRequest  "이 회사도 크롤링해줘" 요청 게시판.
     Notification  공고별 처리 이력(발송 대기·발송·LLM 제외·발송 실패). 같은 공고를 두 번 처리하지 않게 한다.
     OutboxMessage 실제로 보낼 슬랙 메시지 대기열(Outbox). 실패 시 지수 백오프로 재시도한다.
@@ -172,6 +173,9 @@ class Subscriber(models.Model):
     pref_job_families = models.JSONField(default=list, blank=True, verbose_name='희망 직군')          # JOB_FAMILIES 키 목록
     pref_career_years = models.PositiveSmallIntegerField(null=True, blank=True, verbose_name='내 경력(년)')
     pref_employment_types = models.JSONField(default=list, blank=True, verbose_name='희망 고용 형태')  # EMPLOYMENT_TYPES 키 목록
+    # 알림 받을 회사. all = 전체(새로 추가되는 회사도 자동 포함), selected = 고른 회사만(CompanySubscription.selected).
+    COMPANY_MODES = [('all', '전체 회사'), ('selected', '고른 회사만')]
+    company_mode = models.CharField(max_length=10, default='all', choices=COMPANY_MODES, verbose_name='알림 회사 범위')
     # 이 시각 이후 처음 수집한 공고만 알린다. 새 구독자는 가입 순간으로 정해, 가입하자마자 열려 있던 공고가
     # 한꺼번에 몰려오지 않게 한다. 비어 있으면 제한 없음(이 기능 전부터 쓰던 구독자).
     notify_from = models.DateTimeField(null=True, blank=True, verbose_name='알림 시작 시각')
@@ -226,6 +230,30 @@ class Keyword(models.Model):
         """
         self.text = self.text.strip().lower()
         super().save(*args, **kwargs)
+
+
+class CompanySubscription(models.Model):
+    """구독자 한 명의 회사 한 곳 설정. 바꿀 때는 services.set_company_selection 만 쓴다.
+
+    notify_from 은 안 받던 회사를 다시(새로) 받기 시작한 시각이다. 그 전에 올라온 공고는 알리지 않아,
+    회사를 고르자마자 이미 열려 있던 공고가 한꺼번에 가지 않는다. '전체 회사' 일 때도 이 시각은 지킨다.
+    """
+
+    subscriber = models.ForeignKey(Subscriber, on_delete=models.CASCADE, related_name='company_subscriptions', verbose_name='구독자')
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name='subscriptions', verbose_name='기업')
+    selected = models.BooleanField(default=False, verbose_name='고름')
+    notify_from = models.DateTimeField(null=True, blank=True, verbose_name='알림 시작 시각')
+
+    class Meta:
+        ordering = ['company__name']
+        verbose_name = '알림 회사'
+        verbose_name_plural = '알림 회사'
+        constraints = [
+            models.UniqueConstraint(fields=['subscriber', 'company'], name='uniq_company_per_subscriber'),
+        ]
+
+    def __str__(self):
+        return f'{self.subscriber} · {self.company}'
 
 
 class CrawlRequest(models.Model):

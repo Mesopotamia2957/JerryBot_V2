@@ -318,7 +318,7 @@ class SubscriberAdmin(JerryModelAdmin):
     list_filter = ['notify_enabled', 'llm_filter_enabled']
     search_fields = ['slack_user_id', 'display_name', 'filter_prompt']
     # BYOK 키 상태·가입 시각은 화면(마이페이지)·시스템이 정한다. 관리자는 보기만 한다(키 자체는 여기 없다).
-    readonly_fields = ['notify_from', 'byok_provider', 'gemini_key_last4', 'gemini_model', 'gemini_key_checked_at', 'created_at']
+    readonly_fields = ['company_mode', 'selected_companies', 'notify_from', 'byok_provider', 'gemini_key_last4', 'gemini_model', 'gemini_key_checked_at', 'created_at']
     inlines = [KeywordInline]
     actions = ['enable_notify', 'disable_notify']
 
@@ -339,6 +339,12 @@ class SubscriberAdmin(JerryModelAdmin):
     @admin.display(description='DM 알림', ordering='notify_enabled')
     def notify_badge(self, obj):
         return _pill('켜짐', 'ok') if obj.notify_enabled else _pill('꺼짐', 'muted')
+
+    @admin.display(description='고른 회사')
+    def selected_companies(self, obj):
+        """이 사람이 고른 회사 이름. 선택은 본인이 공고 화면에서 하므로 여기서는 보기만 한다."""
+        names = obj.company_subscriptions.filter(selected=True).values_list('company__name', flat=True)
+        return ', '.join(names) or '-'
 
     @admin.display(description='LLM 필터', ordering='llm_filter_enabled')
     def llm_badge(self, obj):

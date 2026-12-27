@@ -1351,6 +1351,75 @@ class MyPageApiTests(TestCase):
         self.assertEqual((sub.byok_provider, sub.gemini_key_last4), ('', ''))
 
 
+class CompanySelectionTests(TestCase):
+    """알림 받을 회사 선택: 기본은 전체, 고르면 그 회사만, 새로 고른 회사의 옛 공고는 안 보낸다."""
+
+    def setUp(self):
+        self.naver, self.lg = [Company.objects.create(code=c, name=n, career_url='https://ex.com/' + c)
+                               for c, n in (('naver', '네이버'), ('lg', 'LG'))]
+        self.sub = legacy(services.get_or_create_subscriber('UME')[0])
+        services.add_keywords(self.sub, ['백엔드'])
+        self._post(self.naver, 1)
+        self._post(self.lg, 1)
+
+    def _post(self, company, *numbers):
+        services.store_postings(company, [row(f'백엔드 {company.code}{n}', f'https://ex.com/{company.code}/{n}') for n in numbers])
+
+    def _pending(self):
+        return sorted(p.title for p in notifications.pending_postings(Subscriber.objects.get(pk=self.sub.pk)))
+
+    def _put(self, body):
+        from . import webauth
+        with patch.object(webauth, 'current_slack_user_id', return_value='UME'):
+            return self.client.put('/api/jobs/companies/', body, content_type='application/json')
+
+    def test_default_is_all_companies(self):
+        self.assertEqual(self._pending(), ['백엔드 lg1', '백엔드 naver1'])
+
+    def test_selected_only(self):
+        services.set_company_selection(self.sub, 'selected', ['naver'])
+        self.assertEqual(self._pending(), ['백엔드 naver1'])        # 받던 회사라 대기 공고가 그대로 남는다
+        kakao = Company.objects.create(code='kakao', name='카카오', career_url='https://ex.com/k')
+        self._post(kakao, 1)
+        self.assertEqual(self._pending(), ['백엔드 naver1'])        # 나중에 추가된 회사는 골라야 온다
+
+    def test_newly_selected_company_skips_old_postings(self):
+        services.set_company_selection(self.sub, 'selected', ['naver'])
+        services.set_company_selection(self.sub, 'selected', ['naver', 'lg'])
+        self.assertEqual(self._pending(), ['백엔드 naver1'])
+        self._post(self.lg, 1, 2)
+        self.assertEqual(self._pending(), ['백엔드 lg2', '백엔드 naver1'])
+
+    def test_back_to_all_skips_old_postings_and_keeps_choice(self):
+        services.set_company_selection(self.sub, 'selected', ['naver'])
+        services.set_company_selection(self.sub, 'all')
+        self.assertEqual(self._pending(), ['백엔드 naver1'])
+        self._post(self.lg, 1, 2)
+        self.assertEqual(self._pending(), ['백엔드 lg2', '백엔드 naver1'])
+        self.assertTrue(self.sub.company_subscriptions.get(company=self.naver).selected)
+
+    def test_choice_does_not_affect_other_subscribers(self):
+        other = legacy(services.get_or_create_subscriber('UOTHER')[0])
+        services.add_keywords(other, ['백엔드'])
+        services.set_company_selection(self.sub, 'selected', ['naver'])
+        self.assertEqual(notifications.pending_postings(other).count(), 2)
+
+    def test_api_list_save_and_validation(self):
+        Company.objects.create(code='gone', name='빠진회사', career_url='https://ex.com/g', is_active=False)
+        r = self._put({'mode': 'selected', 'codes': ['lg']})
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(body['mode'], 'selected')
+        self.assertEqual({i['code']: i['selected'] for i in body['items']}, {'naver': False, 'lg': True})
+        self.assertEqual(body['items'][0]['openCount'], 1)
+        for bad in ({'mode': 'selected', 'codes': []}, {'mode': 'selected', 'codes': ['gone']},
+                    {'mode': 'selected', 'codes': 'lg'}, {'mode': 'selected', 'codes': [1]},
+                    {'mode': 'x'}, {'mode': ['all']}, {}):
+            self.assertEqual(self._put(bad).status_code, 400, bad)
+        self.assertEqual(Subscriber.objects.get(pk=self.sub.pk).company_mode, 'selected')
+        self.assertEqual(self.client.get('/api/jobs/companies/').status_code, 401)
+
+
 class _SlackErr(Exception):
     """슬랙 SDK 의 SlackApiError 흉내: response.get('error') 와 response.headers 를 가진다."""
 

@@ -9,7 +9,7 @@ from functools import wraps
 from django.conf import settings
 from django.contrib.admin.views.decorators import staff_member_required
 from django.http import JsonResponse
-from django.db.models import Count, Q
+from django.db.models import Count, Min, Q
 from rest_framework import status
 from rest_framework.decorators import api_view, authentication_classes
 from rest_framework.response import Response
@@ -354,6 +354,51 @@ def web_prefs(request, subscriber):
     subscriber.save(update_fields=["pref_job_families", "pref_employment_types", "pref_career_years"])
     return Response({"prefs": {"jobFamilies": subscriber.pref_job_families, "careerYears": years,
                                "employmentTypes": subscriber.pref_employment_types}})
+
+
+NEW_COMPANY_DAYS = 14   # 첫 공고를 수집한 지 이만큼 안 지난 회사에 '새로 추가' 표시를 붙인다
+
+
+def _company_selection_payload(subscriber):
+    """회사 목록(코드에 살아 있는 것 전부)과 내 선택. 일시 중지된 회사도 상태를 붙여 보여 준다."""
+    selected = set(subscriber.company_subscriptions.filter(selected=True).values_list("company_id", flat=True))
+    new_since = timezone.now() - timezone.timedelta(days=NEW_COMPANY_DAYS)
+    companies = Company.objects.filter(is_active=True).annotate(
+        open_count=Count("postings", filter=Q(postings__is_open=True)),
+        first_posting_at=Min("postings__first_seen_at"),
+    ).order_by("name")
+    return {
+        "mode": subscriber.company_mode,
+        "items": [{
+            "code": c.code,
+            "name": c.name,
+            "careerUrl": c.career_url,
+            "openCount": c.open_count,
+            "paused": c.paused,
+            "isNew": bool(c.first_posting_at and c.first_posting_at >= new_since),
+            "selected": c.pk in selected,
+        } for c in companies],
+    }
+
+
+@api_view(["GET", "PUT"])
+@authentication_classes([])
+@require_web_login
+def web_companies(request, subscriber):
+    """수집 중인 회사 목록 조회(GET)와 알림 받을 회사 저장(PUT).
+
+    본문: {"mode": "all"} 또는 {"mode": "selected", "codes": ["naver", "lg"]}
+    목록 자체(추가·일시 중지)는 관리자만 바꾼다 — sites.py 와 /admin/.
+    """
+    if request.method == "PUT":
+        codes = request.data.get("codes") or []
+        if not isinstance(codes, list) or any(not isinstance(c, str) for c in codes):
+            return Response({"detail": "회사 목록 값이 올바르지 않습니다."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            services.set_company_selection(subscriber, request.data.get("mode"), codes)
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    return Response(_company_selection_payload(subscriber))
 
 
 @api_view(["POST", "DELETE"])

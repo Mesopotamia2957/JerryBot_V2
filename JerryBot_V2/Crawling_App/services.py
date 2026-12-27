@@ -11,7 +11,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from .crawler import crawl
-from .models import Company, CrawlRequest, JobPosting, Keyword, Subscriber
+from .models import Company, CompanySubscription, CrawlRequest, JobPosting, Keyword, Subscriber
 from .sites import SITES, get_spec
 
 logger = logging.getLogger(__name__)
@@ -217,6 +217,44 @@ def remove_keywords(subscriber, texts):
     removed = list(subscriber.keywords.filter(text__in=wanted).values_list('text', flat=True))
     subscriber.keywords.filter(text__in=wanted).delete()
     return removed
+
+
+@transaction.atomic
+def set_company_selection(subscriber, mode, codes=()):
+    """알림 받을 회사 범위를 저장한다. mode='all' 이면 전체, 'selected' 면 codes 의 회사만.
+
+    안 받다가 이번에 받기 시작하는 회사는 notify_from 을 지금으로 정해 이미 열려 있던 공고를 몰아 보내지 않는다.
+    'all' 로 바꿔도 전에 고른 목록은 남겨 두어 다시 '고른 회사만' 으로 돌아올 때 쓴다.
+    코드에서 빠진 회사(is_active=False)는 화면에 안 보이므로 선택을 건드리지 않는다.
+    잘못된 값이면 ValueError.
+    """
+    if mode not in dict(Subscriber.COMPANY_MODES):
+        raise ValueError('알림 회사 범위 값이 올바르지 않습니다.')
+    codes = set(codes)
+    if mode == 'selected':
+        known = set(Company.objects.filter(is_active=True, code__in=codes).values_list('code', flat=True))
+        if codes - known:
+            raise ValueError('목록에 없는 회사가 있습니다. 화면을 새로고침한 뒤 다시 골라 주세요.')
+        if not codes:
+            raise ValueError('알림 받을 회사를 한 곳 이상 골라 주세요. 알림을 멈추려면 마이페이지에서 DM 알림을 꺼 주세요.')
+
+    # 두 탭에서 동시에 저장해도 한 번씩 차례로 처리한다.
+    current = Subscriber.objects.select_for_update().get(pk=subscriber.pk)
+    now = timezone.now()
+    rows = {r.company_id: r for r in current.company_subscriptions.all()}
+    for company in Company.objects.all():
+        row = rows.get(company.pk) or CompanySubscription(subscriber=current, company=company)
+        was_receiving = current.company_mode == 'all' or row.selected
+        if mode == 'selected' and company.is_active:
+            row.selected = company.code in codes
+        receiving = mode == 'all' or row.selected
+        if receiving and not was_receiving:
+            row.notify_from = now
+        if row.pk or row.selected or row.notify_from:
+            row.save()
+    current.company_mode = mode
+    current.save(update_fields=['company_mode'])
+    subscriber.company_mode = mode
 
 
 # ---------------------------------------------------------------------------

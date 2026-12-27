@@ -30,6 +30,7 @@ urlpatterns = [
     path('jobs/notify/', views.web_notify_toggle, name='web-notify-toggle'),
     path('jobs/llm-filter/', views.web_llm_filter, name='web-llm-filter'),
     path('jobs/prefs/', views.web_prefs, name='web-prefs'),
+    path('jobs/companies/', views.web_companies, name='web-companies'),
     path('jobs/llm-key/', views.web_llm_key, name='web-llm-key'),
     path('jobs/gemini-key/', views.web_llm_key, name='web-gemini-key'),
     path('jobs/decisions/', views.web_decisions, name='web-decisions'),

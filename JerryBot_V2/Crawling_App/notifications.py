@@ -8,10 +8,11 @@ import logging
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.db.models import Exists, OuterRef
 from django.utils import timezone
 
 from . import crawler, llm_client, outbox
-from .models import EMPLOYMENT_TYPES, JOB_FAMILIES, JobPosting, Notification, Subscriber
+from .models import EMPLOYMENT_TYPES, JOB_FAMILIES, CompanySubscription, JobPosting, Notification, Subscriber
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,7 @@ def pending_postings(subscriber):
     """이 구독자의 키워드에 맞으면서 아직 처리(발송·제외)하지 않은 공개 공고.
 
     notify_from 이 있으면(가입 이후 구독자) 그 시각 이후 처음 수집한 공고만 — 가입 전부터 열려 있던 공고를 몰아 보내지 않는다.
+    '고른 회사만' 이면 고른 회사로 좁히고, 회사별 시작 시각(CompanySubscription.notify_from) 전의 공고는 뺀다.
     """
     keywords = subscriber.keyword_list()
     if not keywords:
@@ -49,6 +51,10 @@ def pending_postings(subscriber):
           .exclude(notifications__subscriber=subscriber))
     if subscriber.notify_from:
         qs = qs.filter(first_seen_at__gte=subscriber.notify_from)
+    chosen = CompanySubscription.objects.filter(subscriber=subscriber, company=OuterRef('company'))
+    if subscriber.company_mode == 'selected':
+        qs = qs.filter(Exists(chosen.filter(selected=True)))
+    qs = qs.exclude(Exists(chosen.filter(notify_from__gt=OuterRef('first_seen_at'))))
     return qs.order_by('company__name', '-first_seen_at')
 
 
