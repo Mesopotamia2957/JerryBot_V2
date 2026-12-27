@@ -402,6 +402,76 @@ SITES = [
         infinite_scroll=False,
         aliases=('비바리퍼블리카',),
     ),
+    SiteSpec(
+        code='42dot', name='포티투닷', http='42dot',
+        # Next.js App Router RSC payload(allJobs)에 진행 중 전체 공고가 들어 있어 브라우저 없이 전량 수집한다.
+        url='https://42dot.ai/ko/careers/open-roles',
+        item_selector='a[class*="job_item"]',
+        title_selector='strong[class*="job_title"]',
+        meta_selector='li[class*="tag_item"]',
+        meta_pick='join',
+        meta_label='직군·근무',
+        link_template='https://42dot.ai/ko/careers/open-roles/{}',
+        infinite_scroll=False,
+        aliases=('42DOT', '포티투닷'),
+    ),
+    SiteSpec(
+        code='rainbow_robotics', name='레인보우로보틱스', http='rainbow',
+        # WordPress KBoard(rb-recruit) 서버 렌더링 HTML. 채용중(data-status="채용중") 공고만 전 페이지 수집한다.
+        url='https://rainbow-robotics.com/%EC%B1%84%EC%9A%A9/%EC%B1%84%EC%9A%A9%EA%B3%B5%EA%B3%A0/',
+        item_selector='tr.rb-recruit-job-row[data-status="채용중"]',
+        title_selector='.rb-job-title-text',
+        meta_selector='.rb-job-meta-cell .cell-v',
+        meta_pick='join',
+        meta_label='직무·마감',
+        link_selector='a.rb-job-link',
+        infinite_scroll=False,
+        aliases=('레인보우', '레인보우로보틱스', 'rainbow', 'rainbow-robotics'),
+    ),
+    SiteSpec(
+        code='doosan', name='두산', http='doosan',
+        # 서버 렌더링 JSP 목록. 상세 화면은 JS POST(goDetail) 전용이라 공고별 GET 주소가 없다(삼성전자와 동일).
+        url='https://career.doosan.com/dsp/sa/RecList.jsp',
+        item_selector='ul.list-cont li a.list-tit',
+        title_selector='strong',
+        meta_selector='.deadline',
+        meta_label='마감',
+        has_detail_link=False,
+        infinite_scroll=False,
+        aliases=('두산그룹', 'doosan'),
+    ),
+    SiteSpec(
+        code='lg', name='LG', http='lg',
+        # 공개 세션 쿠키(/loginUserInfo) 발급 뒤 목록 JSON API 로 게시중 전체 공고를 받는다.
+        url='https://careers.lg.com/apply',
+        item_selector='p.job-card-title',
+        title_selector='span',
+        meta_label='직군·마감',
+        link_template='https://careers.lg.com/apply/detail?id={}',
+        infinite_scroll=False,
+        aliases=('엘지', 'LG그룹', 'lgcareers'),
+    ),
+    SiteSpec(
+        code='hd_hyundai', name='HD현대',
+        # 대표 채용 포털은 recruit.hd.com 이지만 실제 공고·접수는 hd.recruiter.co.kr(JobFlex)에서 돌아간다.
+        url='https://recruit.hd.com/kr/mainLayout/apply',
+        link_template='https://hd.recruiter.co.kr/career/jobs/{}',
+        detail_hosts=('hd.recruiter.co.kr',),
+        aliases=('hd현대', 'HD현대중공업', '현대중공업', 'hd'),
+        **RECRUITER_STYLE,
+    ),
+    SiteSpec(
+        code='hanwha', name='한화', http='hanwha',
+        # 한화인 공개 목록 JSON API(search-rcrt)로 전 페이지 수집한다.
+        url='https://www.hanwhain.com/portal/apply/recruit',
+        item_selector='ul.recruit-list > li',
+        title_selector='h4.recruit-title',
+        meta_selector='span.terms',
+        meta_label='마감',
+        link_template='https://www.hanwhain.com/portal/apply/recruit/detail?rtSeq={}',
+        infinite_scroll=False,
+        aliases=('한화그룹', '한화인', 'hanwhain'),
+    ),
 ]
 
 SITES_BY_CODE = {spec.code: spec for spec in SITES}

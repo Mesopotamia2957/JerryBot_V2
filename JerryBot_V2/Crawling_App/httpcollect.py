@@ -79,9 +79,9 @@ def _post_json(url, payload, headers=None):
         raise HttpCollectError(f'{url} 요청 실패: {exc}') from exc
 
 
-def _row(spec, title, url, meta=''):
+def _row(spec, title, url, meta='', has_link=True):
     """브라우저 수집(_collect_page)과 같은 모양의 공고 dict."""
-    return {'title': title, 'url': url, 'has_link': True, 'meta': meta, 'meta_label': spec.meta_label}
+    return {'title': title, 'url': url, 'has_link': has_link, 'meta': meta, 'meta_label': spec.meta_label}
 
 
 # ---------------------------------------------------------------------------
@@ -547,9 +547,11 @@ def _recruiter_dt(iso_str, with_time=False):
 def collect_recruiter(spec):
     """api-recruiter.recruiter.co.kr/position/v1/jobflex 에서 접수중(IN_SUBMISSION) 공고만 모두 받는다.
 
-    호스트 식별에 prefix 헤더(<company>.recruiter.co.kr)를 쓴다. 접수마감(POST_SUBMISSION)은 아예 요청에서 뺀다.
+    호스트 식별에 prefix 헤더(<company>.recruiter.co.kr)를 쓴다. HD현대처럼 대표 채용 포털 주소(recruit.hd.com)와
+    실제 recruiter 호스트(hd.recruiter.co.kr)가 다른 경우도 있으므로 link_template 의 호스트를 우선 사용한다.
+    접수마감(POST_SUBMISSION)은 아예 요청에서 뺀다.
     """
-    host = (urllib.parse.urlsplit(spec.url).hostname or '').lower()
+    host = (urllib.parse.urlsplit(spec.link_template or spec.url).hostname or '').lower()
     if not host:
         raise HttpCollectError(f'{spec.code} 호스트를 해석하지 못했습니다: {spec.url}')
 
@@ -595,6 +597,349 @@ def collect_recruiter(spec):
     return rows
 
 
+# ---------------------------------------------------------------------------
+# 포티투닷(42dot) — Next.js App Router RSC payload 안의 allJobs JSON
+# ---------------------------------------------------------------------------
+
+_RSC_PUSH_RE = re.compile(r'self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)', re.S)
+
+
+def collect_42dot(spec):
+    """42dot.ai/ko/careers/open-roles 의 RSC 스트림에 실린 allJobs 전체 목록을 읽는다.
+
+    초기 화면에는 'Show More' 버튼 전까지 37건만 그려지지만, RSC payload(allJobs)에는 진행 중 전체 공고가 들어 있다.
+    """
+    html = _get(spec.url)
+    chunks = []
+    for raw_chunk in _RSC_PUSH_RE.findall(html):
+        try:
+            chunks.append(json.loads('"' + raw_chunk + '"'))
+        except ValueError:
+            continue
+    decoded = ''.join(chunks)
+    marker = '"allJobs":['
+    pos = decoded.find(marker)
+    if pos == -1:
+        raise HttpCollectError(f'{spec.code} 페이지에서 공고 JSON(allJobs)을 찾지 못했습니다')
+    try:
+        jobs, _ = json.JSONDecoder().raw_decode(decoded, pos + len('"allJobs":'))
+    except ValueError as exc:
+        raise HttpCollectError(f'{spec.code} allJobs JSON 파싱 실패: {exc}') from exc
+    if not isinstance(jobs, list) or not jobs:
+        raise HttpCollectError(f'{spec.code} allJobs 목록이 비어 있습니다')
+
+    rows = []
+    for j in jobs:
+        if not isinstance(j, dict):
+            continue
+        jid = str(j.get('id') or '').strip()
+        title = ' '.join(str(j.get('title') or '').split())
+        if not jid or not title:
+            continue
+        url = (spec.link_template or 'https://42dot.ai/ko/careers/open-roles/{}').format(jid)
+        meta_parts = [str(x).strip() for x in (j.get('team'), j.get('employmentType'), j.get('location')) if x]
+        rows.append(_row(spec, title, url, ' · '.join(meta_parts)))
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# 레인보우로보틱스 — WordPress KBoard(rb-recruit) 서버 렌더링 HTML 다중 페이지
+# ---------------------------------------------------------------------------
+
+class _RainbowParser(HTMLParser):
+    """`<tr class="... rb-recruit-job-row ..." data-status="채용중">` 행에서 제목·링크·메타를 읽는다."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.rows = []
+        self._row = None
+        self._in_title = False
+        self._in_deadline_td = False
+        self._in_deadline_val = False
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        cls = set((a.get('class') or '').split())
+        if tag == 'tr' and 'rb-recruit-job-row' in cls:
+            self._row = {
+                'status': (a.get('data-status') or '').strip(),
+                'category': (a.get('data-category') or '').strip(),
+                'recruit_type': (a.get('data-recruit-type') or '').strip(),
+                'employment_type': (a.get('data-employment-type') or '').strip(),
+                'location': (a.get('data-work-location') or '').strip(),
+                'href': '',
+                'title': '',
+                'deadline': '',
+            }
+            return
+        if self._row is None:
+            return
+        if tag == 'a' and 'rb-job-link' in cls and not self._row['href']:
+            self._row['href'] = a.get('href') or ''
+        elif tag == 'span' and 'rb-job-title-text' in cls:
+            self._in_title = True
+        elif tag == 'td' and 'rb-job-deadline-cell' in cls:
+            self._in_deadline_td = True
+        elif self._in_deadline_td and tag == 'span' and 'cell-v' in cls:
+            self._in_deadline_val = True
+
+    def handle_endtag(self, tag):
+        if self._row is None:
+            return
+        if tag == 'span':
+            self._in_title = False
+            self._in_deadline_val = False
+        elif tag == 'td' and self._in_deadline_td:
+            self._in_deadline_td = False
+            self._in_deadline_val = False
+        elif tag == 'tr':
+            self.rows.append(self._row)
+            self._row = None
+
+    def handle_data(self, data):
+        if self._row is None:
+            return
+        if self._in_title:
+            self._row['title'] += data
+        elif self._in_deadline_val:
+            self._row['deadline'] += data
+
+
+def collect_rainbow(spec):
+    """레인보우로보틱스 KBoard 전체 페이지(pageid=1..data-total-page)에서 채용중 공고만 모은다."""
+    base = spec.url.split('?', 1)[0]
+    rows, total_pages = [], 1
+    for page in range(1, MAX_PAGES + 1):
+        url = base if page == 1 else f'{base}?pageid={page}'
+        html = _get(url)
+        if page == 1:
+            m = re.search(r'data-total-page=["\'](\d+)["\']', html)
+            if not m:
+                raise HttpCollectError(f'{spec.code} 페이지에서 전체 쪽 수(data-total-page)를 찾지 못했습니다')
+            total_pages = max(1, int(m.group(1)))
+        parser = _RainbowParser()
+        parser.feed(html)
+        for r in parser.rows:
+            if r['status'] != '채용중':
+                continue
+            title = ' '.join(r['title'].split())
+            if not title or not r['href']:
+                continue
+            full_url = urllib.parse.urljoin(spec.url, r['href'])
+            meta_parts = [
+                ' '.join(x.split())
+                for x in (r['category'], r['recruit_type'], r['employment_type'], r['location'], r['deadline'])
+                if x and x.strip()
+            ]
+            rows.append(_row(spec, title, full_url, ' · '.join(meta_parts)))
+        if page >= total_pages:
+            break
+    if not rows:
+        raise HttpCollectError(f'{spec.code} 페이지에서 채용중 공고를 찾지 못했습니다')
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# 두산(career.doosan.com/dsp/sa/RecList.jsp) — 서버 렌더링 JSP HTML
+# ---------------------------------------------------------------------------
+
+class _DoosanParser(HTMLParser):
+    """`<ul class="list-cont">` 안의 `<a class="list-tit">` 항목에서 계열사·제목·마감일을 읽는다."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.cards = []
+        self._card = None
+        self._in_company = False
+        self._in_badge_type = False
+        self._in_title = False
+        self._in_deadline = False
+        self._in_badge_day = False
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        cls = set((a.get('class') or '').split())
+        if self._card is None:
+            if tag == 'a' and 'list-tit' in cls:
+                self._card = {'company': '', 'badge_type': '', 'title': '', 'deadline': ''}
+            return
+        if tag == 'div' and 'company' in cls:
+            self._in_company = True
+        elif self._in_company and tag == 'span' and 'badge-type' in cls:
+            self._in_badge_type = True
+        elif tag == 'strong':
+            self._in_title = True
+        elif tag == 'div' and 'deadline' in cls:
+            self._in_deadline = True
+        elif self._in_deadline and tag == 'span' and 'badge-day' in cls:
+            self._in_badge_day = True
+
+    def handle_endtag(self, tag):
+        if self._card is None:
+            return
+        if tag == 'span':
+            self._in_badge_type = False
+            self._in_badge_day = False
+        elif tag == 'strong':
+            self._in_title = False
+        elif tag == 'div':
+            self._in_company = False
+            self._in_deadline = False
+        elif tag == 'a':
+            self.cards.append(self._card)
+            self._card = None
+
+    def handle_data(self, data):
+        if self._card is None:
+            return
+        if self._in_badge_type:
+            self._card['badge_type'] += data
+        elif self._in_company:
+            self._card['company'] += data
+        elif self._in_title:
+            self._card['title'] += data
+        elif self._in_deadline and not self._in_badge_day:
+            self._card['deadline'] += data
+
+
+def _prefix_affiliate(affiliate, title):
+    """그룹 채용 포털에서 공고 제목에 계열사명이 아직 없으면 `[계열사] 제목` 으로 붙여 준다."""
+    aff = ' '.join(str(affiliate or '').split())
+    t = ' '.join(str(title or '').split())
+    if not aff or not t:
+        return t
+    if aff in t:
+        return t
+    return f'[{aff}] {t}'
+
+
+def collect_doosan(spec):
+    """두산 채용공고 목록(RecList.jsp)을 읽는다. 상세 화면은 JS POST 전용이라 has_link=False."""
+    html = _get(spec.url)
+    parser = _DoosanParser()
+    parser.feed(html)
+    if not parser.cards:
+        raise HttpCollectError(f'{spec.code} 페이지에서 공고 목록(.list-tit)을 찾지 못했습니다')
+    rows = []
+    for c in parser.cards:
+        title = _prefix_affiliate(c['company'], c['title'])
+        if not title:
+            continue
+        meta_parts = [' '.join(x.split()) for x in (c['badge_type'], c['deadline']) if x and x.strip()]
+        rows.append(_row(spec, title, spec.url, ' · '.join(meta_parts), has_link=False))
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# LG(careers.lg.com) — 공개 세션 쿠키(loginUserInfo) + 목록 JSON API
+# ---------------------------------------------------------------------------
+
+LG_API_BASE = 'https://api.careers.lg.com'
+
+
+def collect_lg(spec):
+    """api.careers.lg.com 에서 익명 세션 쿠키를 받은 뒤 게시중(POSTING) 전체 공고를 받는다."""
+    import http.cookiejar
+
+    cj = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=_ssl_context()),
+        urllib.request.HTTPCookieProcessor(cj),
+    )
+    base_headers = {
+        'User-Agent': getattr(settings, 'CRAWLER_USER_AGENT', '') or DEFAULT_UA,
+        'Accept-Language': 'ko-KR,ko;q=0.9',
+        'Content-Type': 'application/json',
+        'Accept': 'application/json, text/plain, */*',
+        'Origin': 'https://careers.lg.com',
+        'Referer': 'https://careers.lg.com/',
+    }
+    try:
+        req1 = urllib.request.Request(f'{LG_API_BASE}/loginUserInfo', data=b'{}', headers=base_headers, method='POST')
+        with opener.open(req1, timeout=TIMEOUT) as r1:
+            r1.read()
+        payload = json.dumps({
+            'lnbSearch': '', 'hashTagText': '', 'recDate': 'POST_START_DATE', 'order': 'DESC',
+            'careerList': [], 'companyCodeList': [], 'desireLocList': [], 'jobGroupList': [],
+        }).encode('utf-8')
+        req2 = urllib.request.Request(
+            f'{LG_API_BASE}/rmk/search/retrieveJobNoticesList', data=payload, headers=base_headers, method='POST',
+        )
+        with opener.open(req2, timeout=TIMEOUT) as r2:
+            data = json.loads(r2.read().decode('utf-8', 'replace'))
+    except (OSError, ValueError) as exc:
+        raise HttpCollectError(f'{spec.code} LG API 요청 실패: {exc}') from exc
+
+    items = ((data.get('data') or {}).get('jobNoticeList')) if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        raise HttpCollectError(f'{spec.code} LG API 응답 모양이 바뀌었습니다')
+
+    rows = []
+    for it in items:
+        if it.get('noticeStatus') != 'POSTING':
+            continue
+        nid = it.get('jobNoticeId')
+        title = _prefix_affiliate(it.get('companyName'), it.get('jobNoticeName'))
+        if not nid or not title:
+            continue
+        url = (spec.link_template or 'https://careers.lg.com/apply/detail?id={}').format(nid)
+        meta_parts = [
+            str(x).strip()
+            for x in (it.get('careerTypeName'), it.get('jobGroupName'), it.get('workLocationName'), it.get('recEndDateTime'))
+            if x and str(x).strip()
+        ]
+        rows.append(_row(spec, title, url, ' · '.join(meta_parts)))
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# 한화(hanwhain.com) — 공개 목록 JSON API (search-rcrt)
+# ---------------------------------------------------------------------------
+
+HANWHA_API_URL = 'https://hwadm.hanwhain.com/new-backend/portal/api/rcRecruit/search-rcrt'
+
+
+def collect_hanwha(spec):
+    """한화인 공개 채용공고 API(search-rcrt)를 쪽 단위로 끝까지 읽는다."""
+    headers = {
+        'Origin': 'https://www.hanwhain.com',
+        'Referer': 'https://www.hanwhain.com/',
+        'X-Menu-Path': '/apply/recruit',
+        'Accept-Language': 'ko',
+    }
+    rows, expected, seen_raw = [], None, 0
+    for page in range(MAX_PAGES):
+        payload = {
+            'langCd': 'ko', 'searchText': '', 'sdSeqList': None,
+            'rtNrcrtYn': '', 'rtCarrYn': '', 'rtIntnYn': '',
+            'rtPermanentWorkYn': '', 'rtTempWorkYn': '',
+            'djSeqList': None, 'rjSeqList': None,
+            'page': page, 'size': 100,
+        }
+        resp = _post_json(HANWHA_API_URL, payload, headers=headers)
+        d = resp.get('data') if isinstance(resp, dict) else None
+        if not isinstance(d, dict) or not isinstance(d.get('list'), list):
+            raise HttpCollectError(f'{spec.code} 한화인 API 응답 모양이 바뀌었습니다')
+        items = d['list']
+        expected = int(d.get('filteredCount') or 0)
+        for it in items:
+            seq = it.get('rtSeq')
+            title = _prefix_affiliate(it.get('sdNm'), it.get('rtNm'))
+            if not seq or not title:
+                continue
+            url = (spec.link_template or 'https://www.hanwhain.com/portal/apply/recruit/detail?rtSeq={}').format(seq)
+            period = f"{(it.get('rtAcptStrtDttm') or '').strip()} ~ {(it.get('rtAcptEndDttm') or '').strip()}".strip(' ~')
+            tags = [t.get('rttgNm').strip() for t in (it.get('tagList') or []) if isinstance(t, dict) and t.get('rttgNm')]
+            meta_parts = [x for x in [period, *tags] if x]
+            rows.append(_row(spec, title, url, ' · '.join(meta_parts)))
+        seen_raw += len(items)
+        if not items or not d.get('hasNext') or seen_raw >= expected:
+            break
+    if expected is not None and seen_raw < expected:
+        raise HttpCollectError(f'{spec.code} 목록을 다 받지 못했습니다({seen_raw}/{expected}건)')
+    return rows
+
+
 # SiteSpec.http 값 → 수집 함수
 COLLECTORS = {
     'naver_style': collect_naver_style,
@@ -604,6 +949,11 @@ COLLECTORS = {
     'toss': collect_toss,
     'mobis': collect_mobis,
     'recruiter': collect_recruiter,
+    '42dot': collect_42dot,
+    'rainbow': collect_rainbow,
+    'doosan': collect_doosan,
+    'lg': collect_lg,
+    'hanwha': collect_hanwha,
 }
 
 

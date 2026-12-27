@@ -1768,6 +1768,123 @@ class HttpCollectTests(TestCase):
         ])
         self.assertEqual(get_spec('로템').code, 'hyundai_rotem')
         self.assertEqual(get_spec('글로비스').code, 'glovis')
+        self.assertEqual(get_spec('HD현대').code, 'hd_hyundai')
+
+    def test_42dot_extracts_all_jobs_from_rsc_payload(self):
+        import json
+        from . import httpcollect
+        payload = 'prefix{"allJobs":' + json.dumps([
+            {'id': 'c89442cf-a45d-4018-8409-02d6eeb0ba97', 'title': 'Senior Backend Engineer',
+             'team': 'Backend', 'employmentType': 'FullTime', 'location': 'Pangyo'},
+        ]) + '}suffix'
+        html = f'<script>self.__next_f.push([1,{json.dumps(payload)}])</script>'
+        with patch.object(httpcollect, '_get', return_value=html):
+            rows = httpcollect.collect(get_spec('42DOT'))
+        self.assertEqual(rows, [{
+            'title': 'Senior Backend Engineer',
+            'url': 'https://42dot.ai/ko/careers/open-roles/c89442cf-a45d-4018-8409-02d6eeb0ba97',
+            'has_link': True,
+            'meta': 'Backend · FullTime · Pangyo',
+            'meta_label': '직군·근무',
+        }])
+
+    def test_rainbow_paginates_and_filters_open_status(self):
+        from . import httpcollect
+        p1 = (
+            '<div id="kboard-rb-recruit-list" data-current-page="1" data-total-page="2">'
+            '<tr class="rb-recruit-job-row" data-status="채용중" data-category="SW개발" data-recruit-type="경력" '
+            'data-employment-type="정규직" data-work-location="판교">'
+            '<a class="rb-job-link" href="/%EC%B1%84%EC%9A%A9/%EC%B1%84%EC%9A%A9%EA%B3%B5%EA%B3%A0/?mod=document&amp;uid=181">'
+            '<span class="rb-job-title-text">로봇 제어 SW</span></a>'
+            '<td class="rb-job-deadline-cell"><span class="cell-v">채용 시까지</span></td></tr>'
+            '<tr class="rb-recruit-job-row" data-status="init"><a class="rb-job-link" href="?uid=0"></a></tr></div>'
+        )
+        p2 = (
+            '<div id="kboard-rb-recruit-list" data-current-page="2" data-total-page="2">'
+            '<tr class="rb-recruit-job-row" data-status="채용중" data-category="HW개발" data-recruit-type="신입" '
+            'data-employment-type="정규직" data-work-location="대전">'
+            '<a class="rb-job-link" href="/%EC%B1%84%EC%9A%A9/%EC%B1%84%EC%9A%A9%EA%B3%B5%EA%B3%A0/?mod=document&amp;uid=170">'
+            '<span class="rb-job-title-text">펌웨어 개발</span></a>'
+            '<td class="rb-job-deadline-cell"><span class="cell-v">상시</span></td></tr></div>'
+        )
+        with patch.object(httpcollect, '_get', side_effect=[p1, p2]):
+            rows = httpcollect.collect(get_spec('레인보우'))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]['title'], '로봇 제어 SW')
+        self.assertEqual(rows[0]['meta'], 'SW개발 · 경력 · 정규직 · 판교 · 채용 시까지')
+        self.assertIn('uid=170', rows[1]['url'])
+
+    def test_doosan_prefixes_affiliate_and_sets_no_detail_link(self):
+        from . import httpcollect
+        html = (
+            '<ul class="list-cont"><li><a href="javascript:void(0);" class="list-tit">'
+            '<div class="company">두산로보틱스 <span class="badge-type">경력</span></div>'
+            '<strong>로봇 제어 SW 개발</strong>'
+            '<div class="deadline"><span class="badge-day">D-5</span> 2026-12-20 ~ 2027-01-01</div>'
+            '</a></li></ul>'
+        )
+        with patch.object(httpcollect, '_get', return_value=html):
+            rows = httpcollect.collect(get_spec('두산'))
+        self.assertEqual(rows, [{
+            'title': '[두산로보틱스] 로봇 제어 SW 개발',
+            'url': 'https://career.doosan.com/dsp/sa/RecList.jsp',
+            'has_link': False,
+            'meta': '경력 · 2026-12-20 ~ 2027-01-01',
+            'meta_label': '마감',
+        }])
+
+    def test_lg_and_hanwha_collect_and_prefix_affiliates(self):
+        import json
+        from . import httpcollect
+
+        class _FakeResp:
+            def __init__(self, body):
+                self._body = body.encode('utf-8')
+            def read(self):
+                return self._body
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        lg_resp = json.dumps({'status': 'S', 'data': {'jobNoticeList': [
+            {'jobNoticeId': 1002346, 'companyName': 'LG전자', 'jobNoticeName': '로봇 펌웨어 개발',
+             'noticeStatus': 'POSTING', 'careerTypeName': '경력', 'jobGroupName': 'R&D',
+             'workLocationName': '서울', 'recEndDateTime': '2027.01.06 16:00'},
+            {'jobNoticeId': 9999999, 'companyName': 'LG전자', 'jobNoticeName': '마감 공고', 'noticeStatus': 'CLOSED'},
+        ]}})
+
+        class _FakeOpener:
+            def __init__(self):
+                self.calls = 0
+            def open(self, req, timeout=None):
+                self.calls += 1
+                return _FakeResp('{}' if self.calls == 1 else lg_resp)
+
+        with patch('urllib.request.build_opener', return_value=_FakeOpener()):
+            lg_rows = httpcollect.collect(get_spec('LG'))
+        self.assertEqual(lg_rows, [{
+            'title': '[LG전자] 로봇 펌웨어 개발',
+            'url': 'https://careers.lg.com/apply/detail?id=1002346',
+            'has_link': True,
+            'meta': '경력 · R&D · 서울 · 2027.01.06 16:00',
+            'meta_label': '직군·마감',
+        }])
+
+        hw_resp = {'success': True, 'data': {'filteredCount': 2, 'hasNext': False, 'list': [
+            {'rtSeq': 20301, 'sdNm': '한화로보틱스', 'rtNm': '로봇 제어기 펌웨어 채용',
+             'rtAcptStrtDttm': '2026.12.16 15:00', 'rtAcptEndDttm': '2026.12.31 15:00', 'tagList': [{'rttgNm': '판교'}]},
+            {'rtSeq': 20302, 'sdNm': '한화에어로스페이스', 'rtNm': '[한화에어로스페이스] 위성 SW 개발',
+             'rtAcptStrtDttm': '2026.12.17 09:00', 'rtAcptEndDttm': '2027.01.05 23:59', 'tagList': []},
+        ]}}
+        with patch.object(httpcollect, '_post_json', return_value=hw_resp):
+            hw_rows = httpcollect.collect(get_spec('한화'))
+        self.assertEqual([r['title'] for r in hw_rows], [
+            '[한화로보틱스] 로봇 제어기 펌웨어 채용',
+            '[한화에어로스페이스] 위성 SW 개발',   # 이미 계열사명이 있으면 중복으로 붙이지 않는다
+        ])
+        self.assertEqual(hw_rows[0]['url'], 'https://www.hanwhain.com/portal/apply/recruit/detail?rtSeq=20301')
+        self.assertEqual(hw_rows[0]['meta'], '2026.12.16 15:00 ~ 2026.12.31 15:00 · 판교')
 
     def test_crawl_uses_http_and_falls_back_to_browser_on_failure(self):
         from selenium.common.exceptions import WebDriverException
