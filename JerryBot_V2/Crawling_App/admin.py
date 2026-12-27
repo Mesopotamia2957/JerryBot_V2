@@ -317,8 +317,8 @@ class SubscriberAdmin(JerryModelAdmin):
     list_display_links = None
     list_filter = ['notify_enabled', 'llm_filter_enabled']
     search_fields = ['slack_user_id', 'display_name', 'filter_prompt']
-    # Gemini 키 상태·가입 시각은 화면(마이페이지)·시스템이 정한다. 관리자는 보기만 한다(키 자체는 여기 없다).
-    readonly_fields = ['notify_from', 'gemini_key_last4', 'gemini_model', 'gemini_key_checked_at', 'created_at']
+    # BYOK 키 상태·가입 시각은 화면(마이페이지)·시스템이 정한다. 관리자는 보기만 한다(키 자체는 여기 없다).
+    readonly_fields = ['notify_from', 'byok_provider', 'gemini_key_last4', 'gemini_model', 'gemini_key_checked_at', 'created_at']
     inlines = [KeywordInline]
     actions = ['enable_notify', 'disable_notify']
 

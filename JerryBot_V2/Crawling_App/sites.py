@@ -140,6 +140,22 @@ GREETING_STYLE = dict(
     meta_label='직군',
 )
 
+# 마이다스인 recruiter.co.kr (JobFlex) 플랫폼 공통 설정 (현대위아·현대로템·현대글로비스).
+# 평소에는 경량 수집(http='recruiter')으로 접수중(IN_SUBMISSION) 공고만 JSON API 로 받고,
+# 아래 셀렉터는 경량 수집이 실패했을 때 크롬으로 긁는 폴백용이다(접수마감 제외 + 다음 페이지 순회).
+RECRUITER_STYLE = dict(
+    http='recruiter',
+    item_selector='a[href*="/career/jobs/"]',
+    title_selector='p[class*="RecruitList_title"]',
+    meta_selector='div[class*="RecruitList_date"]',
+    meta_label='마감',
+    require_text=('span[class*="RecruitList_submission-status-tag"]', '접수중'),
+    link_pattern=r'/career/jobs/(\d+)',
+    initial_wait=5,
+    infinite_scroll=False,
+    next_button_selector='button[class*="Pagination_next"][class*="Pagination_possible"]',
+)
+
 
 SITES = [
     SiteSpec(
@@ -303,15 +319,38 @@ SITES = [
         next_button_selector='ul.list__pages li.on + li',
     ),
     SiteSpec(
-        code='mobis', name='현대모비스',
-        # 신세계아이엔씨와 같은 recruiter.co.kr 플랫폼이라 구조가 같다.
-        url='https://mobis.recruiter.co.kr/career/jobs',
-        item_selector='a[href*="/career/jobs/"]',
-        title_selector=':self',
-        link_pattern=r'/career/jobs/(\d+)',
-        link_template='https://mobis.recruiter.co.kr/career/jobs/{}',
-        initial_wait=5,
+        code='mobis', name='현대모비스', http='mobis',
+        # 예전 mobis.recruiter.co.kr 은 묶음 공고만 보여 세부 직무명이 빠지고 접수마감 공고도 섞여 나왔다.
+        # 공식 채용 포털(careers.mobis.com/jobs)은 진행 중(endYn=N)인 개별 직무 공고만 서버 렌더링으로 내려준다.
+        url='https://careers.mobis.com/jobs',
+        item_selector='#jobList a.job-item',
+        title_selector='p.tit',
+        meta_selector='.career, .info-wrap02 p, .date',
+        meta_pick='join',
+        meta_label='직무·마감',
+        infinite_scroll=False,
         aliases=('모비스',),
+    ),
+    SiteSpec(
+        code='hyundai_wia', name='현대위아',
+        url='https://hyundai-wia.recruiter.co.kr/career/apply',
+        link_template='https://hyundai-wia.recruiter.co.kr/career/jobs/{}',
+        aliases=('위아', 'hyundai-wia', 'wia'),
+        **RECRUITER_STYLE,
+    ),
+    SiteSpec(
+        code='hyundai_rotem', name='현대로템',
+        url='https://hyundai-rotem.recruiter.co.kr/career/job',
+        link_template='https://hyundai-rotem.recruiter.co.kr/career/jobs/{}',
+        aliases=('로템', 'hyundai-rotem', 'rotem'),
+        **RECRUITER_STYLE,
+    ),
+    SiteSpec(
+        code='glovis', name='현대글로비스',
+        url='https://glovis.recruiter.co.kr/career/apply',
+        link_template='https://glovis.recruiter.co.kr/career/jobs/{}',
+        aliases=('글로비스', '현대글로비스', 'hyundai-glovis', 'hyundai_glovis'),
+        **RECRUITER_STYLE,
     ),
     SiteSpec(
         code='line', name='라인',

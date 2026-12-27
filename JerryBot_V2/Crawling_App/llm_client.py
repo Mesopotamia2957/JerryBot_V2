@@ -144,14 +144,21 @@ def extract_posting(posting, timeout=DEFAULT_SOCKET_TIMEOUT):
                                      'tech_stack', 'summary', 'model')}
 
 
-def byok_set(slack_user_id, api_key):
-    """외부 사용자 Gemini 키를 게이트웨이에 맡긴다. 게이트웨이가 키로 모델 목록을 불러 확인한다.
+def byok_set(slack_user_id, api_key, provider='gemini'):
+    """외부 사용자 AI API 키(Gemini·Claude·GPT)를 게이트웨이에 맡긴다. 게이트웨이가 키로 모델 목록을 불러 확인한다.
 
-    반환: {'last4': '끝 4자리', 'model': '고른 모델'}. 키가 틀리면 error_code='byok_invalid'.
+    반환: {'provider': '제공자', 'last4': '끝 4자리', 'model': '고른 모델'}. 키가 틀리면 error_code='byok_invalid'.
     키는 이 함수의 인자로만 지나가고 크롤러 DB·로그에는 남기지 않는다.
     """
-    resp = _request({'kind': 'byok_set', 'slack_user_id': slack_user_id, 'api_key': api_key}, timeout=40.0)
-    return {'last4': str(resp.get('last4') or ''), 'model': str(resp.get('model') or '')}
+    resp = _request(
+        {'kind': 'byok_set', 'slack_user_id': slack_user_id, 'provider': provider, 'api_key': api_key},
+        timeout=40.0,
+    )
+    return {
+        'provider': str(resp.get('provider') or provider),
+        'last4': str(resp.get('last4') or ''),
+        'model': str(resp.get('model') or ''),
+    }
 
 
 def byok_delete(slack_user_id):

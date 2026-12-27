@@ -175,10 +175,16 @@ class Subscriber(models.Model):
     # 이 시각 이후 처음 수집한 공고만 알린다. 새 구독자는 가입 순간으로 정해, 가입하자마자 열려 있던 공고가
     # 한꺼번에 몰려오지 않게 한다. 비어 있으면 제한 없음(이 기능 전부터 쓰던 구독자).
     notify_from = models.DateTimeField(null=True, blank=True, verbose_name='알림 시작 시각')
-    # 외부 사용자가 등록한 Gemini API 키의 상태만. 키 자체는 호스트 게이트웨이가 암호화해 보관한다(BYOK).
-    gemini_key_last4 = models.CharField(max_length=4, blank=True, default='', verbose_name='Gemini 키 끝 4자리')
-    gemini_model = models.CharField(max_length=80, blank=True, default='', verbose_name='Gemini 판정 모델')
-    gemini_key_checked_at = models.DateTimeField(null=True, blank=True, verbose_name='Gemini 키 확인 시각')
+    # 외부 사용자가 등록한 AI API 키(Gemini · Claude · GPT)의 상태만. 키 자체는 호스트 게이트웨이가 암호화해 보관한다(BYOK).
+    BYOK_PROVIDERS = [
+        ('gemini', 'Gemini'),
+        ('claude', 'Claude'),
+        ('openai', 'GPT (OpenAI)'),
+    ]
+    byok_provider = models.CharField(max_length=20, blank=True, default='', choices=BYOK_PROVIDERS, verbose_name='BYOK 제공자')
+    gemini_key_last4 = models.CharField(max_length=4, blank=True, default='', verbose_name='AI 키 끝 4자리')
+    gemini_model = models.CharField(max_length=80, blank=True, default='', verbose_name='AI 판정 모델')
+    gemini_key_checked_at = models.DateTimeField(null=True, blank=True, verbose_name='AI 키 확인 시각')
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='등록 시각')
 
     class Meta:

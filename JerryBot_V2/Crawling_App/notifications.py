@@ -27,9 +27,9 @@ FALLBACK_REASONS = {
     'timeout': '응답 시간 초과',
     'quota_exceeded': '일일 한도 초과',
     'llm_failed': 'LLM 호출 실패',
-    'byok_quota': '내 Gemini 키 한도 초과',
-    'byok_invalid': '내 Gemini 키가 거절됨 — 마이페이지에서 다시 등록',
-    'byok_missing': '등록된 Gemini 키 없음',
+    'byok_quota': '내 AI API 키 한도 초과',
+    'byok_invalid': '내 AI API 키가 거절됨 — 마이페이지에서 다시 등록',
+    'byok_missing': '등록된 AI API 키 없음',
     'byok_unavailable': '서버에서 키 판정을 쓸 수 없음',
 }
 

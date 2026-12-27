@@ -61,6 +61,24 @@ def _get(url, headers=None):
         raise HttpCollectError(f'{url} 요청 실패: {exc}') from exc
 
 
+def _post_json(url, payload, headers=None):
+    """JSON 본문으로 POST 한 번. 응답 JSON 을 파싱해 돌려준다."""
+    h = {
+        'User-Agent': getattr(settings, 'CRAWLER_USER_AGENT', '') or DEFAULT_UA,
+        'Accept-Language': 'ko-KR,ko;q=0.9',
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        **(headers or {}),
+    }
+    data = json.dumps(payload).encode('utf-8')
+    try:
+        req = urllib.request.Request(url, data=data, headers=h, method='POST')
+        with urllib.request.urlopen(req, timeout=TIMEOUT, context=_ssl_context()) as r:
+            return json.loads(r.read().decode('utf-8', 'replace'))
+    except (OSError, ValueError) as exc:
+        raise HttpCollectError(f'{url} 요청 실패: {exc}') from exc
+
+
 def _row(spec, title, url, meta=''):
     """브라우저 수집(_collect_page)과 같은 모양의 공고 dict."""
     return {'title': title, 'url': url, 'has_link': True, 'meta': meta, 'meta_label': spec.meta_label}
@@ -410,6 +428,173 @@ def collect_toss(spec):
     return rows
 
 
+# ---------------------------------------------------------------------------
+# 현대모비스(careers.mobis.com/jobs) — 서버가 그린 #jobList HTML + #schCnt 건수 검증
+# ---------------------------------------------------------------------------
+
+class _MobisParser(HTMLParser):
+    """`<div id="jobList">` 안의 `<a class="job-item" href="/jobs-view?seq=...">` 카드를 읽는다.
+
+    제목은 `<p class="tit">`, 부가정보는 `.career`, `.info-wrap02 p`, `.date` 를 공백으로 잇는다
+    (Selenium 폴백의 `meta_selector='.career, .info-wrap02 p, .date', meta_pick='join'` 과 동일).
+    """
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.cards = []
+        self._in_list = False
+        self._list_depth = 0
+        self._card = None
+        self._in_info2 = False
+        self._info2_depth = 0
+        self._target = None   # 'title' | 'meta'
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        cls = set((a.get('class') or '').split())
+        if not self._in_list:
+            if tag == 'div' and a.get('id') == 'jobList':
+                self._in_list = True
+                self._list_depth = 1
+            return
+        if tag == 'div':
+            self._list_depth += 1
+        if self._card is None:
+            if tag == 'a' and 'job-item' in cls and a.get('href'):
+                self._card = {'href': a['href'], 'title': '', 'meta': []}
+            return
+        if tag == 'div' and 'info-wrap02' in cls:
+            self._in_info2 = True
+            self._info2_depth = 1
+        elif self._in_info2 and tag == 'div':
+            self._info2_depth += 1
+        elif tag == 'p':
+            if 'tit' in cls:
+                self._target = 'title'
+            elif 'career' in cls or 'date' in cls or self._in_info2:
+                self._target = 'meta'
+                self._card['meta'].append('')
+
+    def handle_endtag(self, tag):
+        if not self._in_list:
+            return
+        if tag == 'p':
+            self._target = None
+        elif self._in_info2 and tag == 'div':
+            self._info2_depth -= 1
+            if self._info2_depth == 0:
+                self._in_info2 = False
+        elif self._card is not None and tag == 'a':
+            self.cards.append(self._card)
+            self._card = None
+            self._in_info2 = False
+            self._target = None
+        if tag == 'div':
+            self._list_depth -= 1
+            if self._list_depth == 0:
+                self._in_list = False
+
+    def handle_data(self, data):
+        if self._card is None or not self._target:
+            return
+        if self._target == 'title':
+            self._card['title'] += data
+        elif self._target == 'meta' and self._card['meta']:
+            self._card['meta'][-1] += data
+
+
+def collect_mobis(spec):
+    """careers.mobis.com/jobs 의 진행 중 공고(기본 endYn=N)를 읽고 #schCnt 건수와 일치하는지 검증한다."""
+    html = _get(spec.url)
+    m = re.search(r'<span[^>]+id=["\']schCnt["\'][^>]*>\s*(\d+)\s*<', html)
+    if not m:
+        raise HttpCollectError(f'{spec.code} 페이지에서 진행 중 공고 수(schCnt)를 찾지 못했습니다')
+    expected = int(m.group(1))
+
+    parser = _MobisParser()
+    parser.feed(html)
+    if len(parser.cards) != expected:
+        raise HttpCollectError(f'{spec.code} 화면 카드 {len(parser.cards)}건과 schCnt {expected}건이 다릅니다')
+
+    rows = []
+    for c in parser.cards:
+        title = ' '.join(c['title'].split())
+        if not title or not c['href']:
+            continue
+        url = urllib.parse.urljoin(spec.url, c['href'])
+        meta_parts = [' '.join(part.split()) for part in c['meta'] if part.strip()]
+        rows.append(_row(spec, title, url, ' '.join(meta_parts)))
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# 리크루터(recruiter.co.kr / JobFlex) — 공개 목록 JSON API (현대위아·현대로템·현대글로비스)
+# ---------------------------------------------------------------------------
+
+RECRUITER_API_URL = 'https://api-recruiter.recruiter.co.kr/position/v1/jobflex'
+
+
+def _recruiter_dt(iso_str, with_time=False):
+    """'2027-01-03T23:59:59' → '2027.01.03 23:59' (또는 날짜만 '2027.01.03')."""
+    s = str(iso_str or '').strip()
+    m = re.match(r'^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}:\d{2}))?', s)
+    if not m:
+        return s
+    date = f'{m.group(1)}.{m.group(2)}.{m.group(3)}'
+    return f'{date} {m.group(4)}' if (with_time and m.group(4)) else date
+
+
+def collect_recruiter(spec):
+    """api-recruiter.recruiter.co.kr/position/v1/jobflex 에서 접수중(IN_SUBMISSION) 공고만 모두 받는다.
+
+    호스트 식별에 prefix 헤더(<company>.recruiter.co.kr)를 쓴다. 접수마감(POST_SUBMISSION)은 아예 요청에서 뺀다.
+    """
+    host = (urllib.parse.urlsplit(spec.url).hostname or '').lower()
+    if not host:
+        raise HttpCollectError(f'{spec.code} 호스트를 해석하지 못했습니다: {spec.url}')
+
+    headers = {'prefix': host, 'Referer': f'https://{host}/'}
+    rows, total_count, seen_raw = [], None, 0
+    for page in range(1, MAX_PAGES + 1):
+        payload = {
+            'pageableRq': {'page': page, 'size': 50, 'sort': ['JOBFLEX_SORT']},
+            'filter': {
+                'keyword': '',
+                'tagSnList': [], 'jobGroupSnList': [], 'careerTypeList': [],
+                'regionSnList': [], 'submissionStatusList': ['IN_SUBMISSION'],
+                'openStatusList': [], 'resumeLanguageTypeList': [],
+            },
+        }
+        data = _post_json(RECRUITER_API_URL, payload, headers=headers)
+        if not isinstance(data, dict) or 'list' not in data or 'pagination' not in data:
+            raise HttpCollectError(f'{spec.code} recruiter 응답 모양이 바뀌었습니다')
+        pg = data['pagination'] or {}
+        items = data['list'] or []
+        total_count = int(pg.get('totalCount') or 0)
+        total_pages = int(pg.get('totalPages') or 0)
+
+        for it in items:
+            if it.get('submissionStatus') != 'IN_SUBMISSION':
+                continue
+            sn = it.get('positionSn')
+            title = ' '.join(str(it.get('title') or '').split())
+            if not sn or not title:
+                continue
+            url = (spec.link_template or f'https://{host}/career/jobs/{{}}').format(sn)
+            start = _recruiter_dt(it.get('startDateTime'), with_time=False)
+            end = _recruiter_dt(it.get('endDateTime'), with_time=True)
+            meta = f'{start} ~ {end}'.strip(' ~')
+            rows.append(_row(spec, title, url, meta))
+
+        seen_raw += len(items)
+        if not items or page >= total_pages or seen_raw >= total_count:
+            break
+
+    if total_count is not None and seen_raw < total_count:
+        raise HttpCollectError(f'{spec.code} 목록을 다 받지 못했습니다({seen_raw}/{total_count}건)')
+    return rows
+
+
 # SiteSpec.http 값 → 수집 함수
 COLLECTORS = {
     'naver_style': collect_naver_style,
@@ -417,6 +602,8 @@ COLLECTORS = {
     'daangn': collect_daangn,
     'ninehire': collect_ninehire,
     'toss': collect_toss,
+    'mobis': collect_mobis,
+    'recruiter': collect_recruiter,
 }
 
 

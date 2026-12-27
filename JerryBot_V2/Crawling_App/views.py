@@ -276,12 +276,30 @@ def _crawl_request_row(r):
     }
 
 
+_BYOK_PROVIDER_LABELS = dict(Subscriber.BYOK_PROVIDERS)
+
+
+def _llm_key_payload(subscriber):
+    """구독자의 BYOK 키 상태를 웹 응답 dict 로 정리한다. 기존 키(byok_provider 비어 있음)는 gemini 로 본다."""
+    registered = bool(subscriber.gemini_key_last4)
+    provider = (subscriber.byok_provider or 'gemini') if registered else ''
+    return {
+        "registered": registered,
+        "provider": provider,
+        "providerLabel": _BYOK_PROVIDER_LABELS.get(provider, provider) if registered else "",
+        "last4": subscriber.gemini_key_last4,
+        "model": subscriber.gemini_model,
+        "checkedAt": subscriber.gemini_key_checked_at.isoformat() if subscriber.gemini_key_checked_at else None,
+    }
+
+
 @api_view(["GET"])
 @authentication_classes([])  # Caddy basic_auth 헤더와 안 겹치게. 위 설명 참고
 @require_web_login
 def web_me(request, subscriber):
     """로그인한 사람 정보와 마이페이지에 필요한 값 전부. 프론트가 화면을 그리기 전에 한 번 부른다."""
     mode = notifications.judge_mode(subscriber)
+    key_info = _llm_key_payload(subscriber)
     return Response({
         "slackUserId": subscriber.slack_user_id,
         "displayName": subscriber.display_name,
@@ -297,19 +315,16 @@ def web_me(request, subscriber):
         "choices": {
             "jobFamilies": [{"value": k, "label": v} for k, v in JOB_FAMILIES],
             "employmentTypes": [{"value": k, "label": v} for k, v in EMPLOYMENT_TYPES],
+            "llmProviders": [{"value": k, "label": v} for k, v in Subscriber.BYOK_PROVIDERS],
         },
-        # 개인화 판정: owner(운영자 구독) / byok(내 Gemini 키) / none(판정 안 함)
+        # 개인화 판정: owner(운영자 구독) / byok(내 AI API 키) / none(판정 안 함)
         "llmFilterEnabled": subscriber.llm_filter_enabled,
         "filterPrompt": subscriber.filter_prompt,
         "llmGatewayConfigured": llm_client.is_configured(),
         "isOwner": subscriber.slack_user_id in getattr(settings, "LLM_OWNER_SLACK_IDS", set()),
         "judgeMode": mode,
-        "geminiKey": {
-            "registered": bool(subscriber.gemini_key_last4),
-            "last4": subscriber.gemini_key_last4,
-            "model": subscriber.gemini_model,
-            "checkedAt": subscriber.gemini_key_checked_at.isoformat() if subscriber.gemini_key_checked_at else None,
-        },
+        "llmKey": key_info,
+        "geminiKey": key_info,  # 구 프론트 하위 호환
         "isAdmin": webauth.current_is_admin(request),
     })
 
@@ -344,10 +359,10 @@ def web_prefs(request, subscriber):
 @api_view(["POST", "DELETE"])
 @authentication_classes([])
 @require_web_login
-def web_gemini_key(request, subscriber):
-    """내 Gemini API 키 등록·교체(POST {"apiKey": "..."})·삭제(DELETE).
+def web_llm_key(request, subscriber):
+    """내 AI API 키(Gemini·Claude·GPT) 등록·교체(POST {"provider": "claude", "apiKey": "..."})·삭제(DELETE).
 
-    키는 이 요청에서 바로 호스트 게이트웨이로 넘기고(llm_client.byok_set) 여기에는 끝 4자리·모델·확인 시각만 남긴다.
+    키는 이 요청에서 바로 호스트 게이트웨이로 넘기고(llm_client.byok_set) 여기에는 제공자·끝 4자리·모델·확인 시각만 남긴다.
     게이트웨이가 그 키로 모델 목록을 불러 보는 것으로 유효성을 확인한다. 응답·로그에 키를 담지 않는다.
     """
     if request.method == "DELETE":
@@ -356,34 +371,48 @@ def web_gemini_key(request, subscriber):
         except llm_client.LlmGatewayError as exc:
             return Response({"detail": f"키를 지우지 못했습니다({exc.error_code or '게이트웨이 오류'}). 잠시 뒤 다시 시도해 주세요."},
                             status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        subscriber.byok_provider = ""
         subscriber.gemini_key_last4 = ""
         subscriber.gemini_model = ""
         subscriber.gemini_key_checked_at = None
-        subscriber.save(update_fields=["gemini_key_last4", "gemini_model", "gemini_key_checked_at"])
-        return Response({"geminiKey": {"registered": False, "last4": "", "model": "", "checkedAt": None}})
+        subscriber.save(update_fields=["byok_provider", "gemini_key_last4", "gemini_model", "gemini_key_checked_at"])
+        empty = _llm_key_payload(subscriber)
+        return Response({"llmKey": empty, "geminiKey": empty})
 
+    provider = str(request.data.get("provider") or "gemini").strip().lower()
+    if provider not in _BYOK_PROVIDER_LABELS:
+        return Response({"detail": "지원하지 않는 AI 제공자입니다. Gemini, Claude, GPT 중 선택해 주세요."},
+                        status=status.HTTP_400_BAD_REQUEST)
     api_key = str(request.data.get("apiKey") or "").strip()
     if not api_key:
         return Response({"detail": "API 키를 붙여넣어 주세요."}, status=status.HTTP_400_BAD_REQUEST)
     if not llm_client.is_configured():
         return Response({"detail": "이 서버에서는 키 판정을 쓸 수 없습니다."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
     try:
-        r = llm_client.byok_set(subscriber.slack_user_id, api_key)
+        r = llm_client.byok_set(subscriber.slack_user_id, api_key, provider=provider)
     except llm_client.LlmGatewayError as exc:
+        label = _BYOK_PROVIDER_LABELS[provider]
+        invalid_msg = str(exc) if exc.error_code == "byok_invalid" and any(k in str(exc) for k in ("제공자", "sk-")) else (
+            f"{label} API 키가 거절됐습니다. 발급받은 키와 선택한 제공자가 맞는지 확인해 주세요."
+        )
         messages = {
-            "byok_invalid": "키가 거절됐습니다. AI Studio 에서 받은 키를 그대로 붙여넣었는지 확인해 주세요.",
-            "byok_quota": "이 키의 사용 한도를 넘었습니다. 잠시 뒤 다시 시도해 주세요.",
+            "byok_invalid": invalid_msg,
+            "byok_quota": f"이 {label} 키의 사용 한도(또는 크레딧)를 넘었습니다. 콘솔에서 한도를 확인해 주세요.",
             "byok_unavailable": "서버에 키 보관 설정이 없어 지금은 등록할 수 없습니다.",
         }
         code = status.HTTP_400_BAD_REQUEST if exc.error_code == "byok_invalid" else status.HTTP_503_SERVICE_UNAVAILABLE
         return Response({"detail": messages.get(exc.error_code, "키를 확인하지 못했습니다. 잠시 뒤 다시 시도해 주세요.")},
                         status=code)
+    subscriber.byok_provider = (r.get("provider") or provider)[:20]
     subscriber.gemini_key_last4 = r["last4"][:4]
     subscriber.gemini_model = r["model"][:80]
     subscriber.gemini_key_checked_at = timezone.now()
-    subscriber.save(update_fields=["gemini_key_last4", "gemini_model", "gemini_key_checked_at"])
-    return Response({"geminiKey": {"registered": True, "last4": subscriber.gemini_key_last4, "model": subscriber.gemini_model,
-                                   "checkedAt": subscriber.gemini_key_checked_at.isoformat()}})
+    subscriber.save(update_fields=["byok_provider", "gemini_key_last4", "gemini_model", "gemini_key_checked_at"])
+    key_info = _llm_key_payload(subscriber)
+    return Response({"llmKey": key_info, "geminiKey": key_info})
+
+
+web_gemini_key = web_llm_key
 
 
 @api_view(["GET", "POST", "DELETE"])

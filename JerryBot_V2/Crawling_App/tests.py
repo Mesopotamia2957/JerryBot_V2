@@ -1259,7 +1259,7 @@ class ExternalUserPipelineTests(TestCase):
         self.assertEqual(summary, {'UOWNER': 2, 'UGUEST': 2})            # 판정 실패여도 알림은 간다
         self.assertEqual(sum(1 for c in ev.call_args_list if c.kwargs.get('byok_user')), 1)   # 첫 건 뒤 멈춤
         reasons = set(Notification.objects.filter(subscriber=self.guest).values_list('reason', flat=True))
-        self.assertEqual(reasons, {'LLM 미판정(폴백): 내 Gemini 키가 거절됨 — 마이페이지에서 다시 등록'})
+        self.assertEqual(reasons, {'LLM 미판정(폴백): 내 AI API 키가 거절됨 — 마이페이지에서 다시 등록'})
 
     def test_dry_run_calls_no_llm(self):
         _, ex, ev = self._run(dry_run=True)
@@ -1293,16 +1293,43 @@ class MyPageApiTests(TestCase):
     def test_gemini_key_goes_to_gateway_only(self):
         key = 'AIzaTESTKEY_0123456789abcdefWXYZ'
         with self._auth(), patch('Crawling_App.llm_client.byok_set',
-                                 return_value={'last4': 'WXYZ', 'model': 'gemini-4.1-flash'}) as setk:
+                                 return_value={'provider': 'gemini', 'last4': 'WXYZ', 'model': 'gemini-4.1-flash'}) as setk:
             r = self.client.post('/api/jobs/gemini-key/', {'apiKey': key}, content_type='application/json')
         self.assertEqual(r.status_code, 200)
-        setk.assert_called_once_with('UME', key)
+        setk.assert_called_once_with('UME', key, provider='gemini')
         sub = Subscriber.objects.get(slack_user_id='UME')
-        self.assertEqual((sub.gemini_key_last4, sub.gemini_model), ('WXYZ', 'gemini-4.1-flash'))
+        self.assertEqual((sub.byok_provider, sub.gemini_key_last4, sub.gemini_model), ('gemini', 'WXYZ', 'gemini-4.1-flash'))
         self.assertNotIn(key, r.content.decode())
         self.assertFalse(any(key in str(v) for v in Subscriber.objects.filter(pk=sub.pk).values()[0].values()))
         with self._auth():
-            self.assertEqual(self.client.get('/api/jobs/me/').json()['judgeMode'], 'byok')
+            me = self.client.get('/api/jobs/me/').json()
+            self.assertEqual(me['judgeMode'], 'byok')
+            self.assertEqual(me['llmKey']['provider'], 'gemini')
+            self.assertIn({'value': 'claude', 'label': 'Claude'}, me['choices']['llmProviders'])
+            self.assertIn({'value': 'openai', 'label': 'GPT (OpenAI)'}, me['choices']['llmProviders'])
+
+    def test_claude_and_openai_keys_via_llm_key_endpoint(self):
+        ckey = 'sk-ant-api03-0123456789abcdefCLDE'
+        with self._auth(), patch('Crawling_App.llm_client.byok_set',
+                                 return_value={'provider': 'claude', 'last4': 'CLDE', 'model': 'claude-haiku-4-5-20251001'}) as setk:
+            r = self.client.post('/api/jobs/llm-key/', {'provider': 'claude', 'apiKey': ckey}, content_type='application/json')
+        self.assertEqual(r.status_code, 200)
+        setk.assert_called_once_with('UME', ckey, provider='claude')
+        self.assertEqual(r.json()['llmKey']['providerLabel'], 'Claude')
+        sub = Subscriber.objects.get(slack_user_id='UME')
+        self.assertEqual((sub.byok_provider, sub.gemini_key_last4, sub.gemini_model), ('claude', 'CLDE', 'claude-haiku-4-5-20251001'))
+
+        okey = 'sk-proj-0123456789abcdefGPT4'
+        with self._auth(), patch('Crawling_App.llm_client.byok_set',
+                                 return_value={'provider': 'openai', 'last4': 'GPT4', 'model': 'gpt-4.1-mini'}) as setk:
+            r = self.client.post('/api/jobs/llm-key/', {'provider': 'openai', 'apiKey': okey}, content_type='application/json')
+        self.assertEqual(r.status_code, 200)
+        setk.assert_called_once_with('UME', okey, provider='openai')
+        self.assertEqual(r.json()['llmKey']['providerLabel'], 'GPT (OpenAI)')
+
+        with self._auth():
+            bad = self.client.post('/api/jobs/llm-key/', {'provider': 'llama', 'apiKey': okey}, content_type='application/json')
+        self.assertEqual(bad.status_code, 400)
 
     def test_invalid_key_is_rejected_with_plain_message(self):
         from .llm_client import LlmGatewayError
@@ -1310,17 +1337,18 @@ class MyPageApiTests(TestCase):
                                  side_effect=LlmGatewayError('Gemini API 400', error_code='byok_invalid')):
             r = self.client.post('/api/jobs/gemini-key/', {'apiKey': 'AIza-wrong'}, content_type='application/json')
         self.assertEqual(r.status_code, 400)
-        self.assertIn('AI Studio', r.json()['detail'])
+        self.assertIn('Gemini API 키가 거절', r.json()['detail'])
         self.assertEqual(Subscriber.objects.get(slack_user_id='UME').gemini_key_last4, '')
 
     def test_delete_key(self):
         services.get_or_create_subscriber('UME')
-        Subscriber.objects.filter(slack_user_id='UME').update(gemini_key_last4='WXYZ', gemini_model='m')
+        Subscriber.objects.filter(slack_user_id='UME').update(byok_provider='claude', gemini_key_last4='WXYZ', gemini_model='m')
         with self._auth(), patch('Crawling_App.llm_client.byok_delete') as d:
-            r = self.client.delete('/api/jobs/gemini-key/')
+            r = self.client.delete('/api/jobs/llm-key/')
         self.assertEqual(r.status_code, 200)
         d.assert_called_once_with('UME')
-        self.assertEqual(Subscriber.objects.get(slack_user_id='UME').gemini_key_last4, '')
+        sub = Subscriber.objects.get(slack_user_id='UME')
+        self.assertEqual((sub.byok_provider, sub.gemini_key_last4), ('', ''))
 
 
 class _SlackErr(Exception):
@@ -1674,6 +1702,72 @@ class HttpCollectTests(TestCase):
         with patch.object(httpcollect, '_get', return_value=f'<html>{card1}{nd}</html>'), \
              self.assertRaisesRegex(httpcollect.HttpCollectError, '카드 1건과 JSON 2건'):
             httpcollect.collect(get_spec('toss'))
+
+    def test_mobis_parses_open_cards_and_verifies_sch_cnt(self):
+        from . import httpcollect
+        html = (
+            '<p><span id="schCnt" class="c-red">1</span> 개의 채용 공고가 현재 진행중입니다.</p>'
+            '<a href="https://careers.mobis.com/jobs-view?seq=9999">배너 링크</a>'
+            '<div id="jobList" class="job-list"><ul><li>'
+            '<a href="/jobs-view?seq=4259" class="job-item">'
+            '<div class="info-wrap01"><p class="dday">D-1</p><p class="career">신입-연구직</p>'
+            '<p class="integrated">[FTCI] 26년 12월 연구직 신입채용</p></div>'
+            '<p class="tit">R&amp;D전략</p>'
+            '<div class="info-wrap02"><p>FTCI</p><p>공통R&amp;D</p><p>마북연구소</p></div>'
+            '<p class="date">2026-12-16 - 2026-12-28 11:00</p>'
+            '</a></li></ul></div>'
+        )
+        with patch.object(httpcollect, '_get', return_value=html):
+            rows = httpcollect.collect(get_spec('mobis'))
+        self.assertEqual(rows, [{
+            'title': 'R&D전략',
+            'url': 'https://careers.mobis.com/jobs-view?seq=4259',
+            'has_link': True,
+            'meta': '신입-연구직 FTCI 공통R&D 마북연구소 2026-12-16 - 2026-12-28 11:00',
+            'meta_label': '직무·마감',
+        }])
+        with patch.object(httpcollect, '_get', return_value='<span id="schCnt">0</span><div id="jobList"><ul></ul></div>'):
+            self.assertEqual(httpcollect.collect(get_spec('mobis')), [])
+        with patch.object(httpcollect, '_get', return_value=html.replace('>1<', '>3<')), \
+             self.assertRaisesRegex(httpcollect.HttpCollectError, '카드 1건과 schCnt 3건'):
+            httpcollect.collect(get_spec('mobis'))
+
+    def test_recruiter_collects_only_in_submission_and_paginates(self):
+        from . import httpcollect
+        calls = []
+
+        def fake_post(url, payload, headers=None):
+            calls.append((url, payload['pageableRq']['page'], headers))
+            if payload['pageableRq']['page'] == 1:
+                return {
+                    'pagination': {'page': 1, 'size': 50, 'totalCount': 3, 'totalPages': 2},
+                    'list': [
+                        {'positionSn': 137634, 'title': '로봇 제어 SW 개발', 'submissionStatus': 'IN_SUBMISSION',
+                         'startDateTime': '2026-12-16T17:00:00', 'endDateTime': '2027-01-03T23:59:59'},
+                        {'positionSn': 136000, 'title': '마감된 공고', 'submissionStatus': 'POST_SUBMISSION',
+                         'startDateTime': '2026-12-01T00:00:00', 'endDateTime': '2026-12-10T23:59:59'},
+                    ],
+                }
+            return {
+                'pagination': {'page': 2, 'size': 50, 'totalCount': 3, 'totalPages': 2},
+                'list': [
+                    {'positionSn': 138000, 'title': '펌웨어 엔지니어', 'submissionStatus': 'IN_SUBMISSION',
+                     'startDateTime': '2026-12-20T09:00:00', 'endDateTime': '2027-01-10T23:55:00'},
+                ],
+            }
+
+        with patch.object(httpcollect, '_post_json', side_effect=fake_post):
+            rows = httpcollect.collect(get_spec('위아'))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][2]['prefix'], 'hyundai-wia.recruiter.co.kr')
+        self.assertEqual(rows, [
+            {'title': '로봇 제어 SW 개발', 'url': 'https://hyundai-wia.recruiter.co.kr/career/jobs/137634',
+             'has_link': True, 'meta': '2026.12.16 ~ 2027.01.03 23:59', 'meta_label': '마감'},
+            {'title': '펌웨어 엔지니어', 'url': 'https://hyundai-wia.recruiter.co.kr/career/jobs/138000',
+             'has_link': True, 'meta': '2026.12.20 ~ 2027.01.10 23:55', 'meta_label': '마감'},
+        ])
+        self.assertEqual(get_spec('로템').code, 'hyundai_rotem')
+        self.assertEqual(get_spec('글로비스').code, 'glovis')
 
     def test_crawl_uses_http_and_falls_back_to_browser_on_failure(self):
         from selenium.common.exceptions import WebDriverException
