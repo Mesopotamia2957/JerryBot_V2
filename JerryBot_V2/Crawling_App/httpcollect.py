@@ -725,7 +725,13 @@ def collect_rainbow(spec):
             title = ' '.join(r['title'].split())
             if not title or not r['href']:
                 continue
-            full_url = urllib.parse.urljoin(spec.url, r['href'])
+            if spec.link_pattern and spec.link_template:
+                lm = re.search(spec.link_pattern, r['href'])
+                if not lm:
+                    continue
+                full_url = spec.link_template.format(lm.group(1))
+            else:
+                full_url = urllib.parse.urljoin(spec.url, r['href'])
             meta_parts = [
                 ' '.join(x.split())
                 for x in (r['category'], r['recruit_type'], r['employment_type'], r['location'], r['deadline'])

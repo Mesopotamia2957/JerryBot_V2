@@ -1803,7 +1803,7 @@ class HttpCollectTests(TestCase):
             '<div id="kboard-rb-recruit-list" data-current-page="2" data-total-page="2">'
             '<tr class="rb-recruit-job-row" data-status="채용중" data-category="HW개발" data-recruit-type="신입" '
             'data-employment-type="정규직" data-work-location="대전">'
-            '<a class="rb-job-link" href="/%EC%B1%84%EC%9A%A9/%EC%B1%84%EC%9A%A9%EA%B3%B5%EA%B3%A0/?mod=document&amp;uid=170">'
+            '<a class="rb-job-link" href="/%EC%B1%84%EC%9A%A9/%EC%B1%84%EC%9A%A9%EA%B3%B5%EA%B3%A0/?pageid=2&amp;mod=document&amp;uid=170">'
             '<span class="rb-job-title-text">펌웨어 개발</span></a>'
             '<td class="rb-job-deadline-cell"><span class="cell-v">상시</span></td></tr></div>'
         )
@@ -1812,7 +1812,10 @@ class HttpCollectTests(TestCase):
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0]['title'], '로봇 제어 SW')
         self.assertEqual(rows[0]['meta'], 'SW개발 · 경력 · 정규직 · 판교 · 채용 시까지')
-        self.assertIn('uid=170', rows[1]['url'])
+        self.assertEqual(
+            rows[1]['url'],
+            'https://rainbow-robotics.com/%EC%B1%84%EC%9A%A9/%EC%B1%84%EC%9A%A9%EA%B3%B5%EA%B3%A0/?mod=document&uid=170',
+        )
 
     def test_doosan_prefixes_affiliate_and_sets_no_detail_link(self):
         from . import httpcollect

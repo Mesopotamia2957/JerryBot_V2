@@ -418,6 +418,7 @@ SITES = [
     SiteSpec(
         code='rainbow_robotics', name='레인보우로보틱스', http='rainbow',
         # WordPress KBoard(rb-recruit) 서버 렌더링 HTML. 채용중(data-status="채용중") 공고만 전 페이지 수집한다.
+        # 2페이지 이후 링크에는 pageid=N 이 붙어 신규 공고가 추가되면 기존 공고 주소가 바뀌므로 uid 만 뽑아 고정 주소로 정규화한다.
         url='https://rainbow-robotics.com/%EC%B1%84%EC%9A%A9/%EC%B1%84%EC%9A%A9%EA%B3%B5%EA%B3%A0/',
         item_selector='tr.rb-recruit-job-row[data-status="채용중"]',
         title_selector='.rb-job-title-text',
@@ -425,6 +426,8 @@ SITES = [
         meta_pick='join',
         meta_label='직무·마감',
         link_selector='a.rb-job-link',
+        link_pattern=r'uid=(\d+)',
+        link_template='https://rainbow-robotics.com/%EC%B1%84%EC%9A%A9/%EC%B1%84%EC%9A%A9%EA%B3%B5%EA%B3%A0/?mod=document&uid={}',
         infinite_scroll=False,
         aliases=('레인보우', '레인보우로보틱스', 'rainbow', 'rainbow-robotics'),
     ),
